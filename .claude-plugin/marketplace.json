@@ -1,0 +1,12 @@
+{
+  "name": "fikr-local",
+  "description": "Local marketplace for the Fikr pipeline",
+  "owner": { "name": "Emmanuel" },
+  "plugins": [
+    {
+      "name": "fikr",
+      "source": "./",
+      "description": "Plan, approve once, then build, check, review, attack-test and commit on a local branch."
+    }
+  ]
+}

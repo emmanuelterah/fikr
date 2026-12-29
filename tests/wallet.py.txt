@@ -1,0 +1,31 @@
+"""Wallet transfers in whole cents."""
+
+MAX_BALANCE = 100_000_000
+DAILY_LIMIT = 5_000_000
+FIELDS = {"sender": int, "receiver": int, "sent_today": int, "frozen": bool, "amount": int}
+
+
+def handle(value):
+    """Answers one decoded JSON request with {"ok": ...} or {"error": code}."""
+    if type(value) is not dict or value.keys() != FIELDS.keys():
+        return {"error": "MALFORMED"}
+    if any(type(value[name]) is not kind for name, kind in FIELDS.items()):
+        return {"error": "MALFORMED"}
+    return transfer(**value)
+
+
+def transfer(sender, receiver, sent_today, frozen, amount):
+    """Moves `amount` cents between two wallets, or names the first rule that forbids it."""
+    if not (0 <= sender <= MAX_BALANCE and 0 <= receiver <= MAX_BALANCE and sent_today >= 0):
+        return {"error": "INVALID_STATE"}
+    if frozen:
+        return {"error": "FROZEN"}
+    if amount < 1:
+        return {"error": "INVALID_AMOUNT"}
+    if sent_today + amount > DAILY_LIMIT:
+        return {"error": "DAILY_LIMIT"}
+    if sender < amount:
+        return {"error": "INSUFFICIENT_FUNDS"}
+    if receiver + amount > MAX_BALANCE:
+        return {"error": "RECEIVER_FULL"}
+    return {"ok": {"sender": sender - amount, "receiver": receiver + amount, "sent_today": sent_today + amount}}

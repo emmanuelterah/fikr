@@ -1,0 +1,94 @@
+# Code standards
+
+These hold for all code written in a Fikr run. Where the project's own written rules (CLAUDE.md, AGENTS.md, CONTRIBUTING, linter settings) say something else, the project wins. They apply to what this run adds or changes. Do not rewrite old code to match them unless the plan says so.
+
+`check` enforces the lines marked **[checked]**. The reviewer judges the rest.
+
+## Design: SOLID and separate concerns
+
+- **One reason to change.** A function or class does one job. If describing it needs "and", split it.
+- **Keep the layers apart.** Business rules, storage, outside services, and input or output (HTTP handlers, screens, command line) live in separate modules. A rule never contains a query, a request object or a component. A handler reads input, calls one operation, and shapes the answer.
+- **Point dependencies inwards.** Business rules know nothing about the database or framework. They receive what they need as arguments, or through a small interface that they define and the outer layer fulfils. Create the concrete parts in one place at the edge.
+- **Extend without rewriting.** When a new variant would add another branch to the same `if` or `switch` in several places, give the variants a common interface instead.
+- **Subtypes keep the promise** of what they replace: same meaning, no surprising refusals, no new kinds of error.
+- **Small interfaces.** Nobody depends on methods they do not use.
+- **One home for each rule.** If the same decision exists twice, the copies will drift. Look for the existing one first.
+
+SOLID serves change, so do not build for change nobody expects. No interface with a single implementation unless it separates a layer or makes a test possible. No factory, base class or configuration "for later". Three plain lines beat a clever abstraction.
+
+## Data: ACID
+
+For every operation that writes to a database:
+
+- **Atomic.** Writes that belong together share one transaction. Any failure rolls all of them back.
+- **Consistent.** The database itself holds the rules that must never break: foreign keys, unique, not null, check. Code checks alone are not enough, because other code will write too.
+- **Isolated.** Decide what happens when two requests arrive at once. Reading a value, deciding, and writing it back needs a row lock, a version check, one conditional update, or a stricter isolation level. A unique constraint beats "check whether it exists, then insert".
+- **Durable.** Report success only after the commit.
+
+Also:
+
+- Keep transactions short. Never call another service, send mail or wait for a user inside one.
+- A database transaction does not cover other systems. When a write must also reach another service, record the intent in the same transaction and send it afterwards, with retries.
+- Make anything that may be retried safe to run twice, with an idempotency key or a unique constraint.
+- Test the rollback: make the second write fail and assert that the first is gone. Test the race where it matters.
+- If the store has no transactions, the plan says what happens after a half-finished write.
+
+## Errors
+
+- **Specific types.** Each kind of failure a caller could treat differently has its own type, in a small family for the module, such as `InsufficientFundsError`. **[checked: no bare or catch-all handlers, no throwing the general type]**
+- **Say what a debugger needs.** What was being done, with which identifiers, what was expected and what was found: `Transfer 8123 refused: wallet 42 holds 1500, needs 2000`. Carry the values as fields too, not only in the text. **[checked: no empty phrases such as "Something went wrong"]**
+- **Keep the cause.** When you translate an error, chain the original (`raise … from e`, `{ cause: e }`, `%w`).
+- **Catch only what you can handle,** as close as possible to where you can handle it. Otherwise let it pass. Never swallow one. **[checked: no empty handlers]**
+- **Different failures, different treatment.** Bad input: refuse it and name the field. Not found, conflict, not allowed: distinct answers. Temporary failure of another service: a time limit, a few spaced retries, then a clear error. A broken assumption in our own code: fail loudly.
+- **One boundary per entry point** may catch everything, to log it with its trace and return a safe answer. Mark that line, see below.
+- **Two audiences.** The log gets the detail. The user gets a plain message and a reference number, never a stack trace, query or internal path. Neither gets passwords, tokens or personal data that is not needed.
+- Log an error once, where it is handled.
+- Every error path that matters has a test that checks its type and its details.
+
+## Documentation in code
+
+Say it once, briefly, in the docstring. Use the form the language has for it: a docstring in Python, JSDoc in JavaScript and TypeScript, Javadoc, KDoc, PHPDoc, `///` in C#, Rust and Dart, the comment above the declaration in Go and Ruby.
+
+- Every public module, class and function has one. **[checked for Python, JavaScript, TypeScript, Go, Java, C#, PHP and Rust]**
+- **One line** on what it does. A second only if a caller would otherwise get it wrong. Two is the most. **[checked]**
+- After that, sections for arguments, results and errors, only where names and types do not already say it: units, limits, what an empty value means, which error comes when. With such sections, a line or two on how it works may join the text above them.
+- **Only the code as it is now.** Never its history, what it replaced, the phase, stage or task that made it, the plan, the review, or what comes later. That belongs in the commit message. **[checked]**
+- **No other comments**, in tests too: no notes inside functions, no section banners, no commented-out code, no TODO. Where a comment seems needed, a better name or a small function with its own docstring says it better. **[checked]**
+- Instructions that tools read, such as `//go:build`, and licence headers are fine.
+
+Good:
+
+    def refund(order_id: str, amount: int) -> Refund:
+        """Refunds part of a paid order.
+
+        Args:
+            amount: Cents, at most what is left of the payment.
+
+        Raises:
+            RefundTooLargeError: More than what is left was asked for.
+        """
+
+Bad:
+
+    def refund(order_id, amount):
+        """Refund function added in phase 2 of the payments work.
+
+        This was previously part of the checkout module and has been moved here so
+        that it can be reused. It first loads the order, then checks the amount.
+        Partial refunds will be improved later.
+        """
+        # load the order
+        order = load(order_id)
+
+## Linting
+
+- Follow the language's normal style and the project's linter and formatter settings. The linter is one of the run's checks, with warnings as failures where it can.
+- Never silence the linter or type checker, or loosen its settings, to get a pass. **[checked: no new suppressions]**
+
+## Exceptions to a checked rule
+
+A real exception carries its reason on the same line or the line above. It is the one comment that is always allowed:
+
+    except Exception as error:  # standards-ok: last boundary of the job runner, logs and re-raises
+
+Every one of these appears in the final report, so the user sees it. It is for true boundaries and generated or framework-required code, never for convenience.

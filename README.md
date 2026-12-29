@@ -1,0 +1,156 @@
+# Fikr
+
+An agentic engineering pipeline for Claude Code, Codex, Antigravity, Cursor, Grok Build, OpenCode and T3 Code. You describe the work and approve one plan. Fikr then builds it task by task, runs your project's checks, has an independent agent review the result, has another attack it when the change has something to attack, and leaves clean commits on a local branch.
+
+## Install
+
+You need git and Node.js 18 or later on your PATH. On Windows, install Git for Windows, which includes Git Bash.
+
+**Claude Code.** Inside Claude Code, in any project:
+
+```
+/plugin marketplace add C:/Users/Moses/Desktop/Portfolio-Ideas/Fikr
+/plugin install fikr@fikr-local
+```
+
+Choose the user scope to have it in every project.
+
+**Every other tool.** In a terminal, in this folder:
+
+```
+node install.mjs
+```
+
+It finds the supported tools on your computer and prints one next step for each. You can also name them:
+
+| Tool | Command | Then |
+| :- | :- | :- |
+| Codex | `node install.mjs codex` | Open `/hooks` in Codex and trust the Fikr hooks |
+| Antigravity | `node install.mjs antigravity` | Restart it and check that the plugin is listed |
+| Cursor and the Grok Build desktop editor | `node install.mjs cursor` | Restart the editor |
+| Grok Build in the terminal | `node install.mjs grok` | Trust the project folder with `/hooks-trust` |
+| OpenCode | `node install.mjs opencode` | Restart it |
+| T3 Code | Install into the tool you run inside it | T3 Code uses that tool's setup |
+| Anything else that reads `SKILL.md` folders | `node install.mjs --skills <its skills folder>` | No hook, see below |
+
+The installer writes only to your home folder, keeps any hooks you already have, and undoes itself with `node install.mjs --remove`. Run it again after you move this folder or edit Fikr: the other tools use generated copies of the instructions, which point back to the scripts here.
+
+## Use
+
+| Type this | To |
+| :- | :- |
+| `/fikr:feature add CSV export to the orders page` | Build a feature |
+| `/fikr:fix login fails when the email has a plus sign` | Reproduce a bug, prove its cause, fix it |
+| `/fikr:audit` or `/fikr:audit security` | Get ranked problems, then fix the ones you pick |
+| `/fikr:security` or `/fikr:security login` | Have the CISO attack the project, then fix what broke |
+| `/fikr:verified the wallet transfer rules` | Build important logic against rules you approve and a machine checks |
+| `/fikr:new a habit tracker for students` | Go from an idea to a tested first version |
+| `/fikr:approve` | Approve the plan and start the build |
+| `/fikr:status` | See where the run stands |
+| `/fikr:resume` | Continue in a new session, or after it got stuck |
+| `/fikr:stop` | Drop the run and keep its branch and notes |
+
+That is the Claude Code spelling. Codex uses `$fikr-feature`. The others use `/fikr-feature`.
+
+A run belongs to the project, not to the tool. You can plan in one tool, use resume in another, and continue there.
+
+Commit or stash your own changes before you start. Fikr refuses to mix them with its work.
+
+## How a run goes
+
+1. **Plan.** Agents study the project and Claude writes a plan. No project file may change yet.
+2. **You approve.** Ask for changes in plain words, or type `/fikr:approve`.
+3. **Build.** One agent builds one task at a time. A commit goes through only if the checks passed on exactly that code.
+4. **Review.** A fresh agent that did not write the code tries to break it. Blocking findings are fixed and reviewed again.
+5. **Attack, when there is something to attack.** Alongside the reviewer, the CISO agent plays the attacker: threat model, hostile inputs, attempts to reach other users' data. Proven holes go to the builder with a test that repeats the attack, and the CISO then attacks again.
+6. **Finish.** You get a report and a branch named `fikr/<name>`. You merge and push.
+
+It stops and asks you after six failed checks in a row, three failed reviews or security tests, or when it needs something irreversible.
+
+## Code standards
+
+Every run follows `reference/standards.md`: SOLID design with rules, storage, services and screens kept apart; ACID handling of data; specific, traceable errors; docstrings; and the language's linter. Your project's own written rules win where they differ. The standards apply to code a run adds or changes, not to everything you already have.
+
+A script checks the lines a run added before every commit, for Python, JavaScript, TypeScript, Go, Java, Kotlin, C#, PHP, Ruby, Dart and Rust:
+
+- no bare or catch-all error handlers, no empty ones, no throwing the general error type, no empty messages such as "Something went wrong"
+- no newly silenced linter or type checker
+- a docstring on every public module, class and function (not checked for Kotlin, Ruby and Dart)
+- short docstrings: one line, two at most, plus sections for arguments, results and errors; nothing about history, build phases, tasks or plans
+- no other comments, in tests too
+
+A real exception, such as the last handler of a server, carries `standards-ok: <reason>` in a comment and is listed in the final report.
+
+A script cannot judge SOLID or ACID. The plan must say how the parts are separated and what shares a transaction, and the reviewer fails code that mixes rules with storage or can leave data half written. A plan is refused if no linter runs, unless it gives you a reason to approve.
+
+## Verified rules
+
+For logic that must be right, such as money, limits, permissions or order states, use `/fikr:verified`. These projects also need [Lean](https://lean-lang.org/install/) and Python with `python -m pip install pytest hypothesis`. The code itself can be in any language.
+
+1. A spec-writer agent, which never writes the code, turns your rules into a Lean 4 specification with example cases and tests.
+2. Before you see it, Fikr checks that the spec builds with zero warnings, that its proofs rest on nothing unproven, that it really gives the answers in the examples, and that the tests can tell a right program from a wrong one.
+3. You approve the examples in plain language. You do not need to read Lean.
+4. The spec and tests are committed to `spec/` and `tests/` and locked by fingerprint. The lock stays with the project, so later runs keep to it too.
+5. The code is compared with the spec on about 9,000 generated inputs before every commit.
+6. At the end, Fikr plants up to 24 small mistakes in a throwaway copy and counts how many the tests catch. The missed ones are in the report.
+
+What this means: the code agrees with rules you approved on everything that was tried. It is strong evidence, not proof. If a rule is wrong, the code will follow the wrong rule. It says nothing about databases, networks or two requests at the same time.
+
+A complete example, a wallet transfer, is in `reference/oracle/`.
+
+## What is enforced, and what is not
+
+A script and a hook enforce these, so they do not depend on the model remembering them:
+
+- Edits to project files with Claude's edit tools are blocked before approval, and a plan is not accepted if files changed some other way.
+- Claude cannot approve, resume or stop a run. Only you can.
+- Every run needs a pass from the reviewer, and from the CISO when the change is risky. Only they can record it, and any code change afterwards makes it out of date.
+- A Lean spec you approved, its tests and the way they run cannot change without your approval.
+- The CISO cannot edit project files, and commands that name a target outside your machine are blocked. The hook cannot see inside a script the CISO writes; there it relies on its instructions.
+- Pushing, merging, rebasing, hard resets and direct commits are blocked during a run.
+- Commits that contain `.env` files, keys, common secret formats or `node_modules` are refused.
+
+### When the CISO runs
+
+The plan rates the change low or high risk and says why, and you approve that with the rest. Low is for wording, styling, documentation and internal refactoring. High brings the CISO in.
+
+A low rating is checked. When the work is committed, the script reads the changed files and lines. If they touch dependencies, configuration, login, access, user input, commands, files, databases, outside services, payments or personal data, the CISO must pass the code after all. It would rather call him too often than too rarely. The reviewer, Claude or you can also call him in at any time. Nobody can send him away without a new plan that you approve. `/fikr:security` always uses him.
+
+How much of this the hook can enforce depends on the tool:
+
+| | Claude Code, Codex, OpenCode, Grok in the terminal | Antigravity | Cursor, Grok desktop editor | Other tools |
+| :- | :- | :- | :- | :- |
+| Checks, review and security needed to commit and finish | Yes | Yes | Yes | Yes |
+| Files changed before approval are caught | Yes | Yes | Yes | When the plan is submitted |
+| Only you can approve | Yes | Yes | Yes | By instruction |
+| Only the right agent can give a verdict | Yes | Any separate agent | By instruction | By instruction |
+| Pushes and risky git commands blocked | Yes | Yes | Yes | By instruction |
+
+The first row lives in the script, so it holds wherever the commands run. When the hook is not running, for example because Codex has not been told to trust it, Fikr says so when it shows you the plan.
+
+This guards against mistakes. It is not a security sandbox: shell commands are matched by pattern, so keep Claude Code's own permissions on. In Claude Code, the hook skips the permission prompt only for Fikr's own bookkeeping commands and for the checks you approved with the plan. Everything else follows your permission mode. For a build with few interruptions, turn on "accept edits".
+
+The CISO tests your code and local copies of it, never deployed sites. It lowers risk; it cannot prove software unbreakable. For something that handles money or sensitive data, also get a professional penetration test before launch.
+
+The quality of the plan, the code and the review still depends on the model. Read the diff before you merge.
+
+## Files it creates
+
+Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `notes.md`, `security.md`, `report.md` and the logs. Git ignores the folder.
+
+## Change it to suit you
+
+| To change | Edit |
+| :- | :- |
+| The stages, plan format and stop rules | `reference/pipeline.md` |
+| What each job does differently | `skills/<job>/SKILL.md` |
+| How an agent works, or its model | `agents/<agent>.md` |
+| What the CISO attacks, and what fails a run | `agents/ciso.md` |
+| The code standards | `reference/standards.md`, and `scripts/standards.mjs`, `scripts/comments.mjs` and `scripts/lexer.mjs` for the checked part |
+| What counts as sensitive | `scripts/risk.mjs` |
+| Which mistakes are planted, and what a spec may not contain | `scripts/oracle.mjs` |
+| Blocked commands | `scripts/guard.mjs` |
+| Retry limits, check detection, secret patterns | `scripts/fikr.mjs` |
+| Support for a tool | `install.mjs`, and the top of `scripts/guard.mjs` |
+
+After an edit, run `node --test` in this folder. Then run `/reload-plugins` in Claude Code, and `node install.mjs` for the other tools.

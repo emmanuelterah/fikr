@@ -1,0 +1,711 @@
+#!/usr/bin/env node
+// Fikr's state machine: plan -> (user approval) -> build -> finish. No dependencies.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { findActive, nextStep } from './lib.mjs';
+import { exposure } from './risk.mjs';
+import * as oracle from './oracle.mjs';
+import { isSource, judge, language } from './standards.mjs';
+import { AGENTS, HARNESSES, agent, guide, names, standards } from './render.mjs';
+
+const KINDS = ['feature', 'fix', 'audit', 'new', 'security', 'verified'];
+const MAX_REVIEW_FAILS = 3;
+const MAX_CHECK_FAILS = 6;
+const CHECK_TIMEOUT_MS = 9 * 60 * 1000; // below Claude Code's 10-minute limit for one shell call
+
+class Refusal extends Error {}
+const refuse = (msg) => { throw new Refusal(msg); };
+let harness = 'claude';
+const say = (...lines) => console.log(names(lines.join('\n'), harness));
+const now = () => new Date().toISOString();
+const sha = (text) => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+
+// --- git -----------------------------------------------------------------
+function git(args, { cwd, env, ok = false } = {}) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, ...env } });
+  if (r.error) refuse(`git could not run: ${r.error.message}`);
+  if (r.status !== 0 && !ok) refuse(`git ${args.join(' ')} failed:\n${(r.stderr || r.stdout).trim()}`);
+  return { code: r.status, out: r.stdout.replace(/\s+$/, ''), err: r.stderr };
+}
+const list = (r) => r.out.split('\0').filter(Boolean);
+const hasHead = (root) => git(['rev-parse', '--verify', '-q', 'HEAD'], { cwd: root, ok: true }).code === 0;
+const trackedDirty = (root) => list(git(['status', '--porcelain', '-z', '--untracked-files=no'], { cwd: root }));
+const untracked = (root) => list(git(['ls-files', '--others', '--exclude-standard', '-z'], { cwd: root }));
+
+/** Hash of every non-ignored file's content, committed or not. Any code change invalidates old check and review results. */
+function fingerprint(root) {
+  const tmp = path.join(os.tmpdir(), `fikr-index-${process.pid}-${Date.now()}`);
+  const real = path.resolve(root, git(['rev-parse', '--git-path', 'index'], { cwd: root }).out);
+  if (fs.existsSync(real)) {
+    fs.copyFileSync(real, tmp);
+    // Git re-reads files at least as new as its index, to catch quick edits of the same length. A copy looks newer and
+    // would switch that off, so date it before the original.
+    const before = Math.floor(fs.statSync(real).mtimeMs / 1000) - 1;
+    fs.utimesSync(tmp, before, before);
+  }
+  const env = { GIT_INDEX_FILE: tmp };
+  try {
+    git(['add', '-A'], { cwd: root, env });
+    return git(['write-tree'], { cwd: root, env }).out;
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+// --- state ---------------------------------------------------------------
+function save(run) {
+  const file = path.join(run.runDir, 'state.json');
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(run.state, null, 2) + '\n');
+  fs.renameSync(`${file}.tmp`, file);
+}
+function need(stage) {
+  const run = findActive(process.cwd());
+  if (!run) refuse('no active run in this project. Start one with /fikr:feature, /fikr:fix, /fikr:audit, /fikr:security, /fikr:verified or /fikr:new.');
+  if (stage && run.state.stage !== stage) {
+    refuse(`this command needs the ${stage} stage, but the run is in the ${run.state.stage} stage. Next: ${nextStep(run.state)}`);
+  }
+  return run;
+}
+const planPath = (run) => path.join(run.runDir, 'plan.md');
+const spend = (root) => fs.rmSync(path.join(root, '.fikr', 'intent'), { force: true });
+const close = (run, stage) => {
+  run.state.stage = stage;
+  run.state.ended = now();
+  spend(run.root);
+  save(run);
+  fs.rmSync(path.join(run.root, '.fikr', 'active'), { force: true });
+};
+
+// --- check detection -----------------------------------------------------
+function detect(root) {
+  const has = (f) => fs.existsSync(path.join(root, f));
+  const read = (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } };
+  const checks = {};
+  if (has('package.json')) {
+    let scripts = {};
+    try { scripts = JSON.parse(read('package.json').replace(/^\uFEFF/, '')).scripts || {}; } catch { /* unreadable: detect nothing */ }
+    const pm = has('pnpm-lock.yaml') ? 'pnpm' : has('yarn.lock') ? 'yarn' : has('bun.lockb') || has('bun.lock') ? 'bun' : 'npm';
+    const pick = (label, names) => {
+      const n = names.find((x) => scripts[x] && !/no test specified/.test(scripts[x]));
+      if (n) checks[label] = `${pm} run ${n}`;
+    };
+    pick('typecheck', ['typecheck', 'type-check', 'check-types', 'tsc']);
+    pick('lint', ['lint']);
+    pick('test', ['test:ci', 'test', 'test:unit']);
+    pick('build', ['build']);
+  } else if (has('pyproject.toml') || has('requirements.txt') || has('setup.py')) {
+    const py = read('pyproject.toml');
+    const uv = has('uv.lock') ? 'uv run ' : has('poetry.lock') ? 'poetry run ' : '';
+    if (/\[tool\.ruff/.test(py) || has('ruff.toml') || has('.ruff.toml')) checks.lint = `${uv}ruff check .`;
+    else if (has('.flake8')) checks.lint = `${uv}flake8`;
+    if (/\[tool\.mypy/.test(py)) checks.typecheck = `${uv}mypy .`;
+    if (has('tests') || has('test') || /pytest/.test(py + read('requirements.txt'))) checks.test = `${uv}pytest -q`;
+  } else if (has('go.mod')) Object.assign(checks, { vet: 'go vet ./...', test: 'go test ./...' });
+  else if (has('Cargo.toml')) Object.assign(checks, { lint: 'cargo clippy --all-targets -- -D warnings', test: 'cargo test' });
+  else if (has('pom.xml')) checks.test = 'mvn -q test';
+  else if (has('build.gradle') || has('build.gradle.kts')) checks.test = 'gradle test';
+  else if (has('pubspec.yaml')) Object.assign(checks, { analyze: 'flutter analyze', test: 'flutter test' });
+  else if (has('composer.json') && has('phpunit.xml')) checks.test = 'vendor/bin/phpunit';
+  return checks;
+}
+const showChecks = (checks) => {
+  const rows = Object.entries(checks).map(([k, v]) => `  ${k}: ${v}`);
+  return rows.length ? rows.join('\n') : '  (none)';
+};
+
+function runChecks(run, label) {
+  const { root, runDir, state } = run;
+  const dir = path.join(runDir, 'logs');
+  fs.mkdirSync(dir, { recursive: true });
+  const results = [];
+  for (const [name, command] of Object.entries(state.checks)) {
+    const t = Date.now();
+    const r = spawnSync(command, {
+      cwd: root, shell: true, encoding: 'utf8', timeout: CHECK_TIMEOUT_MS, maxBuffer: 1 << 28,
+      stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CI: process.env.CI || '1' },
+    });
+    const text = `$ ${command}\n${r.stdout || ''}${r.stderr || ''}${r.error ? `\n${r.error.message}` : ''}`;
+    const log = path.join(dir, `${label}-${name.replace(/[^\w-]/g, '_')}.log`);
+    fs.writeFileSync(log, text);
+    const pass = r.status === 0;
+    results.push({ name, command, pass });
+    say(`${pass ? 'PASS' : 'FAIL'}  ${name}  (${((Date.now() - t) / 1000).toFixed(1)}s)  ${command}`);
+    if (!pass) say(text.trimEnd().split('\n').slice(-40).join('\n'), `Full log: ${log}`);
+  }
+  return results;
+}
+
+// --- verified mode -------------------------------------------------------
+const projectFiles = (root) => list(git(['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd: root }));
+const changedFiles = (run) => [...new Set([
+  ...list(git(['diff', '--name-only', '--no-renames', '-z', run.state.base], { cwd: run.root })), ...untracked(run.root),
+])].filter((f) => !run.state.preexisting.includes(f));
+
+/** Refuses when the locked spec, its tests or the way they run is no longer what the user approved. */
+function keepOracle(run) {
+  if (!run.state.oracle) return;
+  const broken = oracle.violations(run.root, run.state.oracle, projectFiles(run.root), changedFiles(run));
+  if (broken.length) {
+    refuse(`the approved spec and its tests are locked:\n  ${broken.slice(0, 15).join('\n  ')}\nUndo that and fix the code instead. If the spec itself is wrong, use reopen and explain it to the user.`);
+  }
+}
+/** Planted mistakes are needed when this run changed the spec or the code it covers. */
+const needsMistakes = (run) => Boolean(run.state.oracle)
+  && changedFiles(run).some((f) => run.state.oracle.files[f] || run.state.oracle.covers.includes(f));
+
+// --- code standards --------------------------------------------------------
+/** Applies the checkable part of reference/standards.md to the lines this run added, committed or not. */
+function runStandards(run) {
+  const { root, state } = run;
+  const problems = [];
+  const allowed = [];
+  const mine = (f) => language(f) && !state.preexisting.includes(f) && !state.oracle?.files[f] && fs.existsSync(path.join(root, f));
+  const loose = new Set(untracked(root));
+  for (const file of changedFiles(run).filter(mine)) {
+    const text = fs.readFileSync(path.join(root, file), 'utf8');
+    if (text.length > 1 << 20) continue;
+    const added = new Set();
+    if (loose.has(file)) text.split('\n').forEach((_, i) => added.add(i + 1));
+    else {
+      const out = git(['diff', '-U0', '--no-color', '--no-ext-diff', '--ignore-cr-at-eol', state.base, '--', `:(literal)${file}`], { cwd: root }).out;
+      for (const [, from, count] of out.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)) {
+        for (let i = 0; i < Number(count ?? 1); i++) added.add(Number(from) + i);
+      }
+    }
+    const r = judge(file, text, added);
+    problems.push(...r.problems);
+    allowed.push(...r.allowed);
+  }
+  const pass = !problems.length;
+  say(`${pass ? 'PASS' : 'FAIL'}  standards  errors, docstrings, comments and silenced linters in the lines this run added`);
+  if (!pass) {
+    say(...problems.slice(0, 40).map((p) => `  ${p}`), ...(problems.length > 40 ? [`  and ${problems.length - 40} more`] : []),
+      'Fix the cause. Only a true exception may carry "standards-ok: <reason>" in a comment on that line, and the user will see it.');
+  }
+  state.allowed = allowed;
+  return { name: 'standards', pass };
+}
+
+// --- does this change need the CISO? ---------------------------------------
+/** Reasons the CISO must pass the final code. Empty means the reviewer alone is enough. */
+function cisoReasons(run) {
+  const { root, state } = run;
+  // Runs from before risk levels existed have none, and get the strict treatment.
+  if (state.risk?.level !== 'low') return ['the approved plan rates this change high risk'];
+  const why = [];
+  if (state.raised) why.push(`raised during the run: ${state.raised}`);
+  if (state.security && !state.security.pass) why.push('the last security test failed');
+  const diff = ['diff', '--no-renames', '--no-ext-diff', '--no-color'];
+  const files = list(git([...diff, '--name-only', '-z', state.base, 'HEAD'], { cwd: root }));
+  const lines = [];
+  let file = '';
+  let inHunk = false;
+  for (const line of git(['-c', 'core.quotePath=false', ...diff, '-U0', state.base, 'HEAD'], { cwd: root }).out.split('\n')) {
+    if (line.startsWith('diff --git ')) inHunk = false;
+    else if (line.startsWith('@@')) inHunk = true;
+    else if (!inHunk && /^(---|\+\+\+) "?[ab]\//.test(line)) file = line.replace(/^.{4}"?[ab]\//, '').replace(/"?\t?$/, '');
+    else if (inHunk && /^[+-]/.test(line)) lines.push({ file, text: line.slice(1) });
+  }
+  const locked = (f) => state.oracle && (state.oracle.files[f] || f === oracle.LOCK);
+  const touched = exposure(files.filter((f) => !locked(f)), lines.filter((l) => !locked(l.file)));
+  if (touched.length) why.push(`the finished code touches ${touched.slice(0, 6).join(', ')}`);
+  return why;
+}
+
+// --- commit safety -------------------------------------------------------
+const BAD_PATH = [
+  [/(^|\/)\.env(\.(?!example$|sample$|template$|dist$)[^/]*)?$/i, 'environment file'],
+  [/\.(pem|key|p12|pfx|keystore|jks)$/i, 'key file'],
+  [/(^|\/)(id_rsa|id_ed25519|credentials\.json|service-account.*\.json)$/i, 'credentials'],
+  [/(^|\/)(node_modules|\.venv|venv|__pycache__)\//, 'dependency or cache folder (add it to .gitignore)'],
+];
+const SECRET = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}|\bsk-ant-[\w-]{20,}|\bsk_live_[0-9A-Za-z]{16,}|\bxox[abp]-[\w-]{20,}|\bAIza[\w-]{35}/;
+
+function stageSafely(run) {
+  const { root, state } = run;
+  git(['add', '-A'], { cwd: root });
+  const mine = state.preexisting.filter((f) => fs.existsSync(path.join(root, f)));
+  for (let i = 0; i < mine.length; i += 100) {
+    git(['reset', '-q', '--', ...mine.slice(i, i + 100)], { cwd: root, env: { GIT_LITERAL_PATHSPECS: '1' } });
+  }
+  const files = list(git(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], { cwd: root }));
+  const problems = [];
+  for (const f of files) {
+    const hit = BAD_PATH.find(([re]) => re.test(f));
+    if (hit) problems.push(`${f}: ${hit[1]}`);
+  }
+  const added = git(['diff', '--cached', '-U0', '--no-color', '--no-ext-diff'], { cwd: root }).out.split('\n');
+  let file = '';
+  for (const line of added) {
+    if (line.startsWith('+++ ')) file = line.slice(6);
+    else if (line.startsWith('+') && SECRET.test(line)) problems.push(`${file}: looks like it contains a secret`);
+  }
+  if (problems.length) {
+    git(['reset', '-q'], { cwd: root });
+    refuse(`nothing was committed. Fix these first:\n  ${[...new Set(problems)].slice(0, 20).join('\n  ')}`);
+  }
+  return list(git(['diff', '--cached', '--name-only', '-z'], { cwd: root }));
+}
+
+// --- commands ------------------------------------------------------------
+const opt = (args, name) => {
+  const i = args.indexOf(`--${name}`);
+  if (i < 0) return undefined;
+  const [, v] = args.splice(i, 2);
+  if (v === undefined || v.startsWith('--')) refuse(`--${name} needs a value.`);
+  return v;
+};
+
+function verdict(key, label, args) {
+  const [word, ...summary] = args;
+  if (!['pass', 'fail'].includes(word) || !summary.length) refuse(`usage: ${key} <pass|fail> "<one-line summary>"`);
+  // The reviewer and the CISO may record at the same moment, so do the slow part first and read the state last.
+  const tree = fingerprint(need('build').root);
+  const run = need('build');
+  const { state } = run;
+  if (!state.check?.pass || state.check.tree !== tree) refuse(`checks have not passed on the current code, so it is not ready for the ${label}.`);
+  const fails = `${key}Fails`;
+  state[key] = { pass: word === 'pass', tree, at: now(), summary: summary.join(' ') };
+  state[fails] = word === 'pass' ? 0 : (state[fails] || 0) + 1;
+  if (state[fails] >= MAX_REVIEW_FAILS) state.stuck = `The ${label} failed ${MAX_REVIEW_FAILS} times.`;
+  save(run);
+  say(`Recorded ${label}: ${word}.`, state.stuck ? `${state.stuck} Stop and ask the user.` : '');
+}
+
+/** Claude Code tells us its session, so its hook can leave other sessions alone. Other tools do not. */
+function who(args) {
+  const session = opt(args, 'session');
+  if (harness === 'claude' && !session) refuse('--session is required.');
+  return harness === 'claude' ? session : null;
+}
+
+/** The hook leaves this note when it sees the submit command pass by. */
+function hookSeen(root) {
+  try {
+    return Date.now() - fs.statSync(path.join(root, '.fikr', 'hook')).mtimeMs < 5 * 60 * 1000;
+  } catch {
+    return false;
+  }
+}
+
+const commands = {
+  start(args) {
+    const session = who(args);
+    const [kind, ...words] = args;
+    if (!KINDS.includes(kind)) refuse(`the kind must be one of ${KINDS.join(', ')}.`);
+    const slug = words.join('-').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '')
+      || refuse('give the run a short name.');
+
+    let top = git(['rev-parse', '--show-toplevel'], { cwd: process.cwd(), ok: true });
+    if (top.code !== 0) {
+      if (kind !== 'new') refuse('this project is not a git repository. Fikr needs git so that every change can be undone. Ask the user whether to run "git init" and make a first commit.');
+      git(['init', '-q'], { cwd: process.cwd() });
+      say('Created a git repository here.');
+      top = git(['rev-parse', '--show-toplevel'], { cwd: process.cwd() });
+    }
+    const root = path.resolve(top.out);
+    const existing = findActive(root);
+    if (existing) refuse(`run ${existing.id} is still active (stage ${existing.state.stage}). The user can continue it with /fikr:resume or drop it with /fikr:stop.`);
+    if (git(['var', 'GIT_COMMITTER_IDENT'], { cwd: root, ok: true }).code !== 0) refuse('git has no name and email set. The user needs to set user.name and user.email first.');
+    if (kind !== 'new' && !hasHead(root)) refuse('this repository has no commits yet. Ask the user to make a first commit.');
+    const dirty = trackedDirty(root);
+    if (dirty.length) refuse(`there are uncommitted changes, which Fikr must not mix with its own:\n  ${dirty.slice(0, 15).join('\n  ')}\nAsk the user to commit or stash them, then start again.`);
+
+    fs.mkdirSync(path.join(root, '.fikr', 'runs'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.fikr', '.gitignore'), '*\n');
+    const stamp = now().slice(0, 10);
+    let id = `${stamp}-${kind}-${slug}`;
+    for (let n = 2; fs.existsSync(path.join(root, '.fikr', 'runs', id)); n++) id = `${stamp}-${kind}-${slug}-${n}`;
+    const runDir = path.join(root, '.fikr', 'runs', id);
+    fs.mkdirSync(path.join(runDir, 'scratch'), { recursive: true });
+    const lock = oracle.readLock(root);
+    const run = {
+      root, id, runDir,
+      state: {
+        id, kind, slug, session, harness, stage: 'plan', started: now(), startTree: fingerprint(root),
+        preexisting: untracked(root), checks: { ...detect(root), ...lock?.checks }, baseline: null,
+        oracle: lock && { covers: lock.covers, checks: lock.checks, files: lock.files, runner: oracle.runnerFiles(root, projectFiles(root)) },
+        proof: null, mistakes: null, submitted: null,
+        base: null, branch: null, tasks: [], check: null, review: null, security: null, risk: null, raised: null, ciso: null,
+        checkFails: 0, reviewFails: 0, securityFails: 0, stuck: null,
+      },
+    };
+    save(run);
+    fs.writeFileSync(path.join(root, '.fikr', 'active'), id + '\n');
+    say(`Run ${id} started.`, `Project root: ${root}`, `Run folder: ${runDir}`, 'Detected checks:', showChecks(run.state.checks));
+    if (lock) say(`This project has a locked Lean spec covering ${lock.covers.join(', ')}. The spec and its tests cannot change in this run unless a new draft is approved.`);
+    if (run.state.preexisting.length) say(`Untracked files already here, which Fikr will never commit: ${run.state.preexisting.slice(0, 15).join(', ')}`);
+  },
+
+  'set-check'([name, ...cmd]) {
+    const run = need('plan');
+    if (!/^[\w-]+$/.test(name || '') || !cmd.length) refuse('usage: set-check <name> "<command>"');
+    run.state.checks[name] = cmd.join(' ');
+    run.state.submitted = null;
+    save(run);
+    say('Checks:', showChecks(run.state.checks));
+  },
+
+  'drop-check'([name]) {
+    const run = need('plan');
+    if (!(name in run.state.checks)) refuse(`there is no check named ${name}.`);
+    delete run.state.checks[name];
+    run.state.submitted = null;
+    save(run);
+    say('Checks:', showChecks(run.state.checks));
+  },
+
+  baseline() {
+    const run = need('plan');
+    run.state.baseline = runChecks(run, 'baseline').map(({ name, pass }) => ({ name, pass }));
+    save(run);
+    if (!run.state.baseline.length) say('No checks to run.');
+    else if (run.state.baseline.some((r) => !r.pass)) say('Some checks fail before any change. The plan must say how it deals with that.');
+  },
+
+  'oracle-init'() {
+    const run = need('plan');
+    if (oracle.draftHash(run.runDir)) refuse(`there is a draft already in ${oracle.draftDir(run.runDir)}.`);
+    const { to, own } = oracle.initDraft(run.root, run.runDir);
+    Object.assign(run.state.checks, own ? run.state.oracle?.checks : oracle.defaultChecks());
+    run.state.submitted = null;
+    save(run);
+    say(`Draft created in ${to}${own ? ', copied from the spec this project already has' : ' from the wallet example. Replace its content, and keep its structure'}.`, 'Checks:', showChecks(run.state.checks));
+    if (!oracle.python()) say('No Python with pytest and hypothesis was found. The user needs them: python -m pip install pytest hypothesis');
+  },
+
+  prove() {
+    const run = need('plan');
+    const { runDir, state } = run;
+    if (!oracle.draftHash(runDir)) refuse('there is no draft. Use oracle-init first.');
+    state.proof = null;
+    save(run);
+    const r = oracle.prove(runDir, state.checks, say);
+    if (r.problems.length) refuse(`the draft is not ready:\n  ${r.problems.join('\n  ')}`);
+    state.proof = { draft: oracle.draftHash(runDir), theorems: r.theorems };
+    state.submitted = null;
+    save(run);
+    say('The draft is ready to submit.');
+  },
+
+  submit() {
+    const run = need('plan');
+    const { root, state } = run;
+    if (!fs.existsSync(planPath(run))) refuse(`write the plan to ${planPath(run)} first.`);
+    const text = fs.readFileSync(planPath(run), 'utf8').replace(/\r\n/g, '\n');
+    const missing = ['Goal', 'Approach', 'Security', 'Tasks', 'Verification'].filter((h) => !new RegExp(`^## ${h}\\b`, 'm').test(text));
+    if (missing.length) refuse(`plan.md is missing these sections: ${missing.map((h) => `"## ${h}"`).join(', ')}.`);
+    const parts = text.split(/^### (?=T\d+:)/m).slice(1);
+    const security = text.split(/^## Security\b.*$/m)[1].split(/^## /m)[0];
+    const [, level, reason] = security.match(/^[\s*_-]*Risk:[\s*_]*(low|high)\b(?!\s*(?:or|\/)\s*high)[\s*:.,;(\u2013\u2014-]*(.*)$/im) || [];
+    if (!level || !reason.trim()) refuse('the Security section needs a line "Risk: low" or "Risk: high", followed by the reason. If in doubt, it is high.');
+    if (state.kind === 'security' && level.toLowerCase() === 'low') refuse('a security run is always "Risk: high".');
+    const tasks = parts.map((p) => {
+      const [, id, title] = p.match(/^(T\d+):\s*(.*)/);
+      if (!title.trim()) refuse(`${id} has no title.`);
+      if (!/done when:/i.test(p.split(/^## /m)[0])) refuse(`${id} needs a "Done when:" line that can be checked.`);
+      const before = state.tasks.find((t) => t.id === id && t.title === title.trim());
+      return before || { id, title: title.trim(), status: 'todo' };
+    });
+    if (!tasks.length) refuse('no tasks found. Write each one as "### T1: title".');
+    if (new Set(tasks.map((t) => t.id)).size !== tasks.length) refuse('task ids must be unique.');
+    if (fingerprint(root) !== state.startTree) {
+      const changed = [...trackedDirty(root), ...untracked(root).filter((f) => !state.preexisting.includes(f)).map((f) => `?? ${f}`)];
+      refuse(`project files changed during planning:\n  ${changed.slice(0, 15).join('\n  ') || '(committed or pre-existing files)'}\nUndo what you changed, or ask the user if the change is theirs.`);
+    }
+    const draft = oracle.draftHash(run.runDir);
+    const section = text.split(/^## Verified rules\b.*$/m)[1]?.split(/^## /m)[0];
+    if (state.kind === 'verified' && !draft && !state.oracle) refuse('a verified run needs a Lean spec. Use oracle-init, and let the spec-writer agent fill in the draft.');
+    if (section && !draft && !state.oracle) refuse('the plan has verified rules, but there is no spec. Use oracle-init, or drop that section.');
+    const linted = Object.keys(state.checks).some((n) => /lint|vet|analy[sz]e|clippy|style/i.test(n));
+    const noLint = text.match(/^[\s*_-]*Lint:[\s*_]*none\b[\s*:.,;(\u2013\u2014-]*([^\s*:.,;(\u2013\u2014<-].*)$/im)?.[1];
+    if (!linted && !noLint && (state.kind === 'new' || projectFiles(root).some(isSource))) {
+      refuse('no check runs a linter. Add one with set-check lint "<command>", using the usual linter for this language, and add its setup to the plan if the project has none. If the user should decide otherwise, write "Lint: none, <reason>" in the Verification section.');
+    }
+    let covers = state.oracle?.covers;
+    if (draft) {
+      if (state.proof?.draft !== draft) refuse('the spec draft has not passed prove in its current form. Run prove.');
+      covers = section?.match(/^[\s*_-]*Covers:[\s*_]*(.+)$/im)?.[1].split(',').map((f) => f.replace(/[`*\s]/g, '').replace(/^\.\//, '')).filter(Boolean);
+      if (!covers?.length) refuse('the plan needs a "## Verified rules" section with a line "Covers: <source files, separated by commas>".');
+      const odd = covers.filter((f) => /^(\/|[a-z]:|\.\.)|[<>]/i.test(f) || /^(spec|tests)\//.test(f) || /[\\/]$/.test(f));
+      if (odd.length) refuse(`"Covers:" must list source files by their path in the project: ${odd.join(', ')}`);
+      if (!/\blake\b.*--wfail/.test(state.checks.spec || '')) refuse('the check named "spec" must run lake build with --wfail.');
+      if (!/test_differential/.test(state.checks.oracle || '')) refuse('the check named "oracle" must run tests/test_differential.py.');
+    }
+    state.tasks = tasks;
+    state.draft = draft && { hash: draft, covers };
+    state.risk = { level: level.toLowerCase(), reason: reason.trim() };
+    state.submitted = { at: now(), plan: sha(text) };
+    save(run);
+    say(`Plan accepted with ${tasks.length} task(s).`, 'Checks that will gate every commit:', showChecks(state.checks));
+    say(state.risk.level === 'low'
+      ? `Risk: low (${state.risk.reason}). Tell the user the CISO will not run unless the finished code turns out to touch something sensitive, and that they can ask for him anyway.`
+      : `Risk: high (${state.risk.reason}). The CISO will attack the finished code.`);
+    if (draft) {
+      const dir = oracle.draftDir(run.runDir);
+      const show = (v) => ('error' in v ? `refused: ${v.error}` : `accepted: ${JSON.stringify(v.ok)}`);
+      say('', `Rules that will be locked, for ${covers.join(', ')}. The spec itself gave these answers. Show the user every line, in plain words:`,
+        ...oracle.examples(dir).map((e) => `  ${e.rule}  ${e.say}\n      ${JSON.stringify(e.input)}\n      ${show(e.output)}`),
+        `Proven for every possible input: ${state.proof.theorems.join(', ')}. Explain each in one plain sentence.`,
+        ...(state.oracle ? ['This REPLACES the spec the project has now. Tell the user which rules change.'] : []), '');
+    }
+    if (!linted && noLint) say(`WARNING to pass on to the user: no linter will run (${noLint.trim()}).`);
+    if (!Object.keys(state.checks).length) say('WARNING to pass on to the user: there are no automated checks, so only the reviewer will test this work.');
+    const failing = (state.baseline || []).filter((b) => !b.pass).map((b) => b.name);
+    if (failing.length) say(`WARNING to pass on to the user: already failing before any change: ${failing.join(', ')}.`);
+    if (!hookSeen(root)) {
+      say(`WARNING to pass on to the user: Fikr's hook did not run in this tool, so its gates rest on instructions alone. ${harness === 'codex' ? 'In Codex, open /hooks and trust the Fikr hooks.' : 'See "What is enforced" in the Fikr README.'}`);
+    }
+    say('Now show the user the plan summary and these checks, tell them to type /fikr:approve, and end your turn.');
+  },
+
+  approve(args) {
+    const session = who(args);
+    const run = need('plan');
+    const { root, state } = run;
+    spend(root);
+    if (!state.submitted) refuse('the plan has not been submitted yet, so there is nothing to approve.');
+    if (sha(fs.readFileSync(planPath(run), 'utf8').replace(/\r\n/g, '\n')) !== state.submitted.plan) {
+      state.submitted = null;
+      save(run);
+      refuse('plan.md changed after it was submitted. Submit it again and show the user the new version.');
+    }
+    if (state.draft && oracle.draftHash(run.runDir) !== state.draft.hash) {
+      state.submitted = null;
+      save(run);
+      refuse('the spec draft changed after it was submitted. Prove and submit it again, and show the user the new version.');
+    }
+    if (fingerprint(root) !== state.startTree) refuse('project files changed since the plan was submitted. Tell the user, and submit again once that is settled.');
+    if (!state.branch) {
+      if (!hasHead(root)) git(['commit', '-q', '--allow-empty', '-m', 'chore: start project'], { cwd: root });
+      state.base = git(['rev-parse', 'HEAD'], { cwd: root }).out;
+      state.baseBranch = git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root }).out;
+      let branch = `fikr/${state.slug}`;
+      for (let n = 2; git(['show-ref', '--verify', '-q', `refs/heads/${branch}`], { cwd: root, ok: true }).code === 0; n++) branch = `fikr/${state.slug}-${n}`;
+      git(['checkout', '-q', '-b', branch], { cwd: root });
+      state.branch = branch;
+      save(run);
+    }
+    if (state.draft) {
+      const files = projectFiles(root);
+      const { lock, touched, undo } = oracle.install(root, run.runDir, state.draft.covers, state.checks);
+      git(['add', '-A', '--', ...touched.filter((f) => files.includes(f) || fs.existsSync(path.join(root, f)))], { cwd: root, ok: true });
+      const tracked = new Set(projectFiles(root));
+      const hidden = Object.keys(lock.files).filter((f) => !tracked.has(f));
+      const same = !list(git(['diff', '--cached', '--name-only', '-z'], { cwd: root })).length;
+      const r = hidden.length || same ? { code: hidden.length ? 1 : 0, err: `git ignores ${hidden.join(', ')}`, out: '' }
+        : git(['commit', '-m', 'test: add the approved Lean spec and its differential tests'], { cwd: root, ok: true });
+      if (r.code !== 0) {
+        git(['reset', '-q'], { cwd: root });
+        undo();
+        refuse(`the approved spec could not be committed, so nothing was changed:\n${(r.err + r.out).trim().split('\n').slice(-20).join('\n')}`);
+      }
+      state.oracle = { covers: lock.covers, checks: lock.checks, files: lock.files, runner: oracle.runnerFiles(root, projectFiles(root)) };
+      state.draft = null;
+      say(`The spec and its tests are committed and locked: ${Object.keys(lock.files).length} files.`);
+    }
+    Object.assign(state, { stage: 'build', approved: now(), check: null, review: null, security: null, mistakes: null, checkFails: 0, reviewFails: 0, securityFails: 0, stuck: null });
+    Object.assign(state, { session, harness });
+    save(run);
+    say(`The user approved the plan. Branch: ${state.branch} (from ${state.baseBranch}).`, `Next: ${nextStep(state)}`);
+  },
+
+  check() {
+    const run = need('build');
+    const { state } = run;
+    if (state.stuck) refuse(`${state.stuck} Ask the user how to proceed; they can type /fikr:resume to allow more attempts.`);
+    keepOracle(run);
+    const results = runChecks(run, 'check');
+    const automated = results.length;
+    results.push(runStandards(run));
+    const pass = results.every((r) => r.pass);
+    state.check = { pass, tree: fingerprint(run.root), at: now(), results: results.map(({ name, pass: p }) => ({ name, pass: p })) };
+    state.checkFails = pass ? 0 : state.checkFails + 1;
+    if (state.checkFails >= MAX_CHECK_FAILS) state.stuck = `Checks failed ${MAX_CHECK_FAILS} times in a row.`;
+    save(run);
+    say(pass ? (automated ? 'All checks pass for the current code.' : 'The standards hold, but this project has no checks of its own, so nothing shows that the code works.')
+      : `Checks failed (${state.checkFails} of ${MAX_CHECK_FAILS} attempts). ${state.stuck ? 'STOP and tell the user what is failing and what you tried.' : 'Find the cause before changing anything.'}`);
+    if (!pass) process.exitCode = 1;
+  },
+
+  commit(args) {
+    const message = opt(args, 'message') || refuse('usage: commit --message "<message>" [--task T1]');
+    const task = opt(args, 'task');
+    const run = need('build');
+    const { root, state } = run;
+    if (state.stuck) refuse(`${state.stuck} Ask the user how to proceed.`);
+    const t = task && (state.tasks.find((x) => x.id === task) || refuse(`there is no task ${task}.`));
+    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root }).out;
+    if (branch !== state.branch) refuse(`the project is on ${branch}, not on ${state.branch}. Ask the user.`);
+    if (!state.check?.pass || state.check.tree !== fingerprint(root)) refuse('checks have not passed on the current code. Run check first.');
+    keepOracle(run);
+    const files = stageSafely(run);
+    if (!files.length) refuse('there is nothing to commit. If the task needed no change, use skip with a reason.');
+    const r = git(['commit', '-m', message], { cwd: root, ok: true });
+    if (r.code !== 0) refuse(`git refused the commit (perhaps a project hook):\n${(r.err + r.out).trim().split('\n').slice(-30).join('\n')}`);
+    if (t) t.status = 'done';
+    state.ciso = cisoReasons(run);
+    save(run);
+    say(`Committed ${git(['rev-parse', '--short', 'HEAD'], { cwd: root }).out}: ${files.length} file(s).`, `Next: ${nextStep(state)}`);
+  },
+
+  skip([id, ...why]) {
+    const run = need('build');
+    const t = run.state.tasks.find((x) => x.id === id) || refuse(`there is no task ${id}.`);
+    if (!why.length) refuse('give the reason. The user will see it.');
+    Object.assign(t, { status: 'skipped', reason: why.join(' ') });
+    save(run);
+    say(`${id} skipped.`, `Next: ${nextStep(run.state)}`);
+  },
+
+  review: (args) => verdict('review', 'review', args),
+  security: (args) => verdict('security', 'security test', args),
+
+  mistakes() {
+    const run = need('build');
+    const { root, state } = run;
+    if (!state.oracle) refuse('this run has no Lean spec.');
+    keepOracle(run);
+    const tree = fingerprint(root);
+    if (!state.check?.pass || state.check.tree !== tree) refuse('checks have not passed on the current code. Run check first.');
+    if (trackedDirty(root).length) refuse('commit first.');
+    git(['worktree', 'prune'], { cwd: root });
+    const r = oracle.plant(root, (args) => git(args, { cwd: root }), state.oracle, say);
+    if (r.error) refuse(r.error);
+    state.mistakes = { tree, ...r };
+    save(run);
+    if (!r.tried) return say('Found nothing to plant a mistake in. The covered files may hold no rules; tell the reviewer.');
+    say(`The tests caught ${r.caught} of ${r.tried} planted mistakes.`,
+      r.missed.length ? 'Judge each missed one: either it changes nothing a caller can see, or the tests have a gap. A gap needs reopen, because the tests are locked.' : '');
+  },
+
+  /** Anyone may call the CISO in. Nobody can send him away except through a newly approved plan. */
+  raise(args) {
+    const run = need('build');
+    if (!args.length) refuse('give the reason. The user will see it.');
+    run.state.raised = args.join(' ');
+    run.state.ciso = cisoReasons(run);
+    save(run);
+    say('The CISO must now pass the final code.');
+  },
+
+  reopen(args) {
+    const run = need('build');
+    const { state } = run;
+    if (!args.length) refuse('give the reason. The user will see it.');
+    Object.assign(state, { stage: 'plan', submitted: null, startTree: fingerprint(run.root), stuck: null, reopened: args.join(' ') });
+    save(run);
+    say(`Back to planning. Revise ${planPath(run)}, submit it, and explain to the user why the approved plan no longer holds.`, 'Keep the ids and titles of finished tasks unchanged.');
+  },
+
+  finish() {
+    const run = need('build');
+    const { root, runDir, state } = run;
+    const tree = fingerprint(root);
+    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root }).out;
+    const loose = [...trackedDirty(root), ...untracked(root).filter((f) => !state.preexisting.includes(f))];
+    const gaps = [];
+    const open = state.tasks.filter((t) => t.status === 'todo').map((t) => t.id);
+    if (branch !== state.branch) gaps.push(`the project is on ${branch}, not on ${state.branch}`);
+    if (open.length) gaps.push(`tasks not finished: ${open.join(', ')}`);
+    if (loose.length) gaps.push(`uncommitted changes: ${loose.slice(0, 10).join(', ')}`);
+    if (!state.check?.pass || state.check.tree !== tree) gaps.push('checks have not passed on the final code');
+    if (!state.review?.pass || state.review.tree !== tree) gaps.push('the reviewer has not passed the final code');
+    keepOracle(run);
+    if (needsMistakes(run)) {
+      if (state.mistakes?.tree !== tree) gaps.push('the tests have not been tried against planted mistakes on the final code. Run mistakes');
+      else if (state.mistakes.caught * 2 < state.mistakes.tried) gaps.push(`the tests caught only ${state.mistakes.caught} of ${state.mistakes.tried} planted mistakes, which is too few to rely on. Reopen and strengthen them, or cover the right files`);
+    }
+    const tested = state.security?.pass && state.security.tree === tree;
+    const why = cisoReasons(run);
+    state.ciso = why;
+    save(run);
+    if (why.length && !tested) gaps.push(`the CISO has not passed the final code. He is needed because ${why.join('; ')}`);
+    if (gaps.length) refuse(`not finished:\n  - ${gaps.join('\n  - ')}`);
+    const log = git(['log', '--reverse', '--format=- %h %s', `${state.base}..HEAD`], { cwd: root }).out || '- (none)';
+    const stat = git(['diff', '--shortstat', state.base, 'HEAD'], { cwd: root }).out.trim() || 'no changes';
+    const report = [
+      `# ${state.id}`, '', `Branch: ${state.branch}, from ${state.baseBranch}`, `Changes: ${stat}`, '',
+      '## Commits', log, '', '## Tasks',
+      ...state.tasks.map((t) => `- ${t.id} ${t.status}: ${t.title}${t.reason ? ` (${t.reason})` : ''}`), '',
+      '## Proof',
+      ...(state.check.results.length ? state.check.results.map((r) => `- ${r.name}: pass`) : []), ...(state.check.results.some((r) => r.name !== 'standards') ? [] : ['- This project has no automated checks of its own.']),
+      ...(needsMistakes(run) ? [
+        `- Lean spec: ${state.oracle.covers.join(', ')} gave the same answers as the spec on the generated inputs. That is strong evidence, not proof, and says nothing about databases, networks or simultaneous requests.`,
+        ...(state.proof ? [`- Proven about the spec, for every input: ${state.proof.theorems.join(', ')}`] : []),
+        `- Planted mistakes caught: ${state.mistakes.caught} of ${state.mistakes.tried}`, ...state.mistakes.missed.map((m) => `  - missed: ${m}`),
+      ] : []),
+      `- Independent review: ${state.review.summary}`,
+      tested ? `- Security test: ${state.security.summary}`
+        : `- Security test: not run. The approved plan rated this low risk (${state.risk.reason}), and the script found nothing sensitive in the finished code.`,
+      ...(state.allowed?.length ? ['', '## Exceptions to the code standards', ...state.allowed.map((a) => `- ${a}`)] : []),
+      ...(state.reopened ? ['', `The plan was reopened once or more. Last reason: ${state.reopened}`] : []), '',
+    ].join('\n');
+    fs.writeFileSync(path.join(runDir, 'report.md'), report);
+    close(run, 'done');
+    say(report, `Saved to ${path.join(runDir, 'report.md')}`, `The user can look with: git diff ${state.baseBranch}...${state.branch}`);
+  },
+
+  resume(args) {
+    const session = who(args);
+    const run = need();
+    spend(run.root);
+    if (run.state.stuck) Object.assign(run.state, { stuck: null, checkFails: 0, reviewFails: 0, securityFails: 0 });
+    Object.assign(run.state, { session, harness });
+    save(run);
+    commands.status();
+  },
+
+  stop() {
+    const run = need();
+    const where = run.state.branch ? `Its branch ${run.state.branch} and any uncommitted changes are untouched.` : 'No project files were changed by it.';
+    close(run, 'stopped');
+    say(`Run ${run.id} stopped. ${where} Its notes stay in ${run.runDir}.`);
+  },
+
+  status() {
+    const run = findActive(process.cwd());
+    if (!run) return say('No active Fikr run in this project.');
+    const { state } = run;
+    say(`Run: ${run.id} (${state.kind})`, `Stage: ${state.stage}`, `Run folder: ${run.runDir}`, `Branch: ${state.branch ? `${state.branch}, base commit ${state.base}` : '(created on approval)'}`, 'Checks:', showChecks(state.checks));
+    if (state.tasks.length) say('Tasks:', ...state.tasks.map((t) => `  [${t.status}] ${t.id}: ${t.title}`));
+    if (state.stage === 'build') {
+      const tree = fingerprint(run.root);
+      const word = (x) => (!x ? 'not run' : x.tree !== tree ? 'out of date' : x.pass ? 'pass' : 'fail');
+      if (state.oracle) say(`Locked Lean spec for ${state.oracle.covers.join(', ')}. Planted mistakes on current code: ${state.mistakes?.tree === tree ? `${state.mistakes.caught} of ${state.mistakes.tried} caught${state.mistakes.missed.map((m) => `\n  missed: ${m}`).join('')}` : needsMistakes(run) ? 'not run' : 'not needed'}`);
+      if (state.allowed?.length) say('Exceptions to the code standards, for the reviewer to judge:', ...state.allowed.map((a) => `  ${a}`));
+      say(`Checks on current code: ${word(state.check)}`, `Review of current code: ${word(state.review)}`, `CISO: ${cisoReasons(run).join('; ') || 'not needed so far'}`, `Security test of current code: ${word(state.security)}`);
+    }
+    say(`Next: ${nextStep(state)}`);
+  },
+
+  guide() {
+    console.log(guide(harness));
+  },
+
+  standards() {
+    console.log(standards(harness));
+  },
+
+  role([name]) {
+    if (!AGENTS.includes(name)) refuse(`the roles are ${AGENTS.join(', ')}.`);
+    console.log(agent(name, harness).body);
+  },
+};
+
+const [name, ...rest] = process.argv.slice(2);
+try {
+  const asked = opt(rest, 'harness');
+  if (asked && !HARNESSES.includes(asked)) refuse(`--harness must be one of ${HARNESSES.join(', ')}.`);
+  harness = asked || (['start', 'resume', 'approve'].includes(name) ? 'claude' : findActive(process.cwd())?.state.harness) || 'claude';
+  if (!Object.hasOwn(commands, name || '')) refuse(`unknown command "${name || ''}". Commands: ${Object.keys(commands).join(', ')}.`);
+  commands[name](rest);
+} catch (e) {
+  if (!(e instanceof Refusal)) throw e;
+  say(`REFUSED: ${e.message}`);
+  // approve, resume and stop run while a skill loads, where a failing exit code would hide this message from Claude.
+  process.exitCode = ['approve', 'resume', 'stop'].includes(name) ? 0 : 1;
+}

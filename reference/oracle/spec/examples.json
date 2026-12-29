@@ -1,0 +1,13 @@
+[
+  { "rule": "R1", "say": "A request with a field missing is refused", "input": { "sender": 10000, "receiver": 0, "sent_today": 0, "frozen": false }, "output": { "error": "MALFORMED" } },
+  { "rule": "R2", "say": "A stored balance below zero is refused as corrupt", "input": { "sender": -1, "receiver": 0, "sent_today": 0, "frozen": false, "amount": 100 }, "output": { "error": "INVALID_STATE" } },
+  { "rule": "R2", "say": "A wallet holding exactly the maximum is not corrupt, only full", "input": { "sender": 100000000, "receiver": 100000000, "sent_today": 0, "frozen": false, "amount": 100 }, "output": { "error": "RECEIVER_FULL" } },
+  { "rule": "R3", "say": "A frozen wallet cannot send, even a wrong amount", "input": { "sender": 10000, "receiver": 0, "sent_today": 0, "frozen": true, "amount": 0 }, "output": { "error": "FROZEN" } },
+  { "rule": "R4", "say": "Sending nothing is refused", "input": { "sender": 10000, "receiver": 0, "sent_today": 0, "frozen": false, "amount": 0 }, "output": { "error": "INVALID_AMOUNT" } },
+  { "rule": "R5", "say": "Exactly the daily limit of 50,000.00 is allowed", "input": { "sender": 6000000, "receiver": 0, "sent_today": 4000000, "frozen": false, "amount": 1000000 }, "output": { "ok": { "sender": 5000000, "receiver": 1000000, "sent_today": 5000000 } } },
+  { "rule": "R5", "say": "One cent over the daily limit is refused", "input": { "sender": 6000000, "receiver": 0, "sent_today": 4000000, "frozen": false, "amount": 1000001 }, "output": { "error": "DAILY_LIMIT" } },
+  { "rule": "R6", "say": "A wallet can send everything it has", "input": { "sender": 10000, "receiver": 500, "sent_today": 0, "frozen": false, "amount": 10000 }, "output": { "ok": { "sender": 0, "receiver": 10500, "sent_today": 10000 } } },
+  { "rule": "R6", "say": "One cent more than it has is refused", "input": { "sender": 10000, "receiver": 500, "sent_today": 0, "frozen": false, "amount": 10001 }, "output": { "error": "INSUFFICIENT_FUNDS" } },
+  { "rule": "R7", "say": "The receiver may reach exactly 1,000,000.00", "input": { "sender": 10000, "receiver": 99999999, "sent_today": 0, "frozen": false, "amount": 1 }, "output": { "ok": { "sender": 9999, "receiver": 100000000, "sent_today": 1 } } },
+  { "rule": "R7", "say": "The receiver may not go over 1,000,000.00", "input": { "sender": 10000, "receiver": 99999999, "sent_today": 0, "frozen": false, "amount": 2 }, "output": { "error": "RECEIVER_FULL" } }
+]
