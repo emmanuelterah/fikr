@@ -43,7 +43,12 @@ function project() {
     write(f, t) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); },
     read: (f) => fs.readFileSync(path.join(dir, f), 'utf8'),
     git(...a) { const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8', env }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); },
-    fikr(...a) { const r = spawnSync(process.execPath, [FIKR, ...a], { cwd: dir, encoding: 'utf8', env }); assert.equal(r.stderr, ''); return { code: r.status, out: r.stdout }; },
+    /** What the reviewer or the CISO writes before a verdict. No two are alike, as with real ones. */
+    report(key, word, _, text = word === 'fail' ? `### ${key === 'review' ? 'B' : 'S'}1: Something breaks\nStatus: open\n` : 'Nothing found.\n') {
+      p.rounds = (p.rounds || 0) + 1;
+      p.write(path.join(p.run, `${key}.md`), `# Round ${p.rounds}\n${text}`);
+    },
+    fikr(...a) { if (['review', 'security'].includes(a[0]) && !p.byHand) p.report(...a); const r = spawnSync(process.execPath, [FIKR, ...a], { cwd: dir, encoding: 'utf8', env }); assert.equal(r.stderr, ''); return { code: r.status, out: r.stdout }; },
     ok(...a) { const r = p.fikr(...a); assert.equal(r.code, 0, r.out); assert.doesNotMatch(r.out, /^REFUSED/m); return r.out; },
     no(re, ...a) { const r = p.fikr(...a); assert.match(r.out, /^REFUSED/m); assert.match(r.out, re); },
     edit(f) {

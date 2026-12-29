@@ -89,7 +89,7 @@ const tools = {
       const { version, description } = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8'));
       write(path.join(dir, 'plugin.json'), JSON.stringify({ name: 'fikr', displayName: 'Fikr', version, description }, null, 2) + '\n');
       skills(path.join(dir, 'skills'), 'antigravity');
-      const may = { builder: ['write_file', 'edit_file'], investigator: ['write_file'], ciso: ['write_file', 'search_web'], 'spec-writer': ['write_file', 'edit_file'] };
+      const may = { builder: ['write_file', 'edit_file'], investigator: ['write_file'], reviewer: ['write_file'], ciso: ['write_file', 'search_web'], 'spec-writer': ['write_file', 'edit_file'] };
       agents(path.join(dir, 'agents'), 'antigravity', 'md', ({ name, description, body }, a) =>
         yaml({ name, description, mainAgent: false, tools: ['read_file', 'run_command', ...(may[a] || [])] }) + body);
       write(path.join(dir, 'hooks.json'), JSON.stringify({

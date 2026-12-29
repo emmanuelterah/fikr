@@ -10,9 +10,10 @@ Run every command as one plain call, exactly in this form, with nothing chained 
 | :- | :- |
 | `start <kind> <short-name> {{WHO}}` | Open a run |
 | `set-check <name> "<command>"`, `drop-check <name>` | Correct the detected checks, while planning |
+| `use <path>`, `leave <path>` | While planning: let the checks read a file that git ignores, such as `.env`, or make an untracked file part of this run |
 | `baseline` | Run the checks before any change |
 | `submit` | Validate plan.md and hand it to the user for approval |
-| `check` | Run all approved checks on the current code (give the shell call a 600000 ms timeout) |
+| `check` | Run all approved checks on a clean copy of what will be committed (give the shell call a 600000 ms timeout) |
 | `commit --message "<message>" --task T1` | Commit, only if checks passed on exactly this code |
 | `skip T1 "<reason>"` | Close a task that turned out not to be needed |
 | `raise "<reason>"` | Call the CISO in on a run that was rated low risk |
@@ -31,6 +32,7 @@ No project file changes in this stage. Notes and throwaway scripts go in the run
 2. **Read the project's own rules** (CLAUDE.md, AGENTS.md, README, CONTRIBUTING). They override your habits. Then run `standards` and plan by it.
 3. **Investigate** with the agents your job names. Give each one a specific question. Launch independent ones together, and wait for all of them before you go on. If agents run in the background, end your turn with one line on what you are waiting for; you continue when they report. The same holds in every stage.
 4. **Settle the checks.** Correct what was detected, make sure one of them runs the language's linter, then run `baseline`, so failures that were already there are known. Leave out checks that need a network service or never exit.
+   Checks run on a clean copy: the files a commit would hold, plus installed packages. Ignored files and files that were untracked before the run are not in it. When `baseline` says a check passes only in the project folder, find out what it lacks. Build output: let the check build it first. A file each developer makes, such as `.env`: `use` it. A tool that cannot work in a copy at all: `set-check <name> "<command>" --in-folder`, as the last resort. The user sees each of these with the plan.
 5. **Think about attack early.** If the work touches login, permissions, payments, uploads, personal data, untrusted input or an outside service, launch `fikr:ciso` with your draft approach and the run folder, for threats the plan must handle.
 6. **Ask only what you must**: a question whose answer changes the plan and that the code cannot answer. Ask them together, once. Otherwise choose, and list the choice under Assumptions.
 7. **Rate the risk honestly.** Low is for changes with nothing to attack: wording, styling, documentation, internal refactoring. High is for anything that touches login, permissions, payments, personal data, uploads, user input, files, commands, databases, outside services, dependencies or configuration. In doubt, high. Low risk skips the CISO, but the script reads the finished code and calls him in if it finds something sensitive.
@@ -94,7 +96,7 @@ After approval, work without asking until you finish or get stuck. For each task
 
 1. Launch `fikr:builder` with the run folder, the task id, and anything learned since the plan. For a change of a few lines, make it yourself.
 2. Look at the diff. Does it do what the task says and nothing more, and does it hold to the standards? Send it back to the same builder if not.
-3. Run `check`. It also judges the added lines against the standards. On failure, find the cause first. Never weaken, skip or delete a test to make it pass, and never edit a check's script to be easier.
+3. Run `check`. It also judges the added lines against the standards. On failure, find the cause first. A file that `check` lists as not in the copy is one that would be missing from the branch. Never weaken, skip or delete a test to make it pass, and never edit a check's script to be easier.
 4. `commit`, with a message in the style of the project's history. The reason for a change belongs here, not in the code: a short subject, and a line or two on why if the subject does not say it.
 
 Builders share one working folder, so never run two at once.
@@ -105,10 +107,10 @@ Use `reopen` when a task shows the plan is wrong in approach or scope. Small dev
 
 When all tasks are committed and `check` passes:
 
-1. Launch a new `fikr:reviewer`. If the last commit or `status` says the CISO is needed, launch a new `fikr:ciso` at the same time. Give each the run folder and nothing else. Do not defend the work or say what you expect. Each records its own verdict. Change no code while they work. If the user asks for the CISO, or you notice exposure the script missed, use `raise`.
+1. Launch a new `fikr:reviewer`. If the last commit or `status` says the CISO is needed, launch a new `fikr:ciso` at the same time. Give each the run folder and nothing else. Do not defend the work or say what you expect. Each writes its findings to a file in the run folder, `review.md` or `security.md`, and records its own verdict. Change no code while they work. If the user asks for the CISO, or you notice exposure the script missed, use `raise`.
 2. Wait for all of them, so all findings are fixed in one round. Verify each blocking finding in the code.
-3. **Hand over the fixes.** Give `fikr:builder` one finding at a time: its id, place, proof and fix from the report or `security.md`. A security fix closes the root cause and adds a regression test that repeats the attack and fails before the fix. Run `check` and `commit` with no task. If a fix changes the approved design, `reopen`.
-4. Check again whether the CISO is needed, since a fix can add exposure. Launch a new reviewer, and a new CISO if he is needed, on the result, telling them which findings you rejected and why. The CISO repeats every earlier attack and then attacks the fixes. You may not wave a security finding through: if you disagree with the CISO twice, or a risk should be accepted, ask the user.
+3. **Hand over the fixes.** Give `fikr:builder` one finding at a time: the run folder, its id, and the file it is in. If a finding is wrong, write in `notes.md` which one and why; you cannot change the reports. A security fix closes the root cause and adds a regression test that repeats the attack and fails before the fix. Run `check` and `commit` with no task. If a fix changes the approved design, `reopen`.
+4. Check again whether the CISO is needed, since a fix can add exposure. Launch a new reviewer, and a new CISO if he is needed, on the result, again with the run folder and nothing else. The CISO repeats every earlier attack and then attacks the fixes. You may not wave a security finding through: if you disagree with the CISO twice, or a risk should be accepted, ask the user.
 5. When everyone needed has passed, run `finish`.
 
 ## When to stop and ask

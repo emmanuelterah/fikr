@@ -282,43 +282,30 @@ export function mistakes(file, text) {
   return out.sort((a, b) => a.line - b.line || a.column - b.column);
 }
 
-/** Plants one small mistake at a time in a throwaway copy, and counts how many the differential tests catch. */
-export function plant(root, git, oracle, say, limit = 24, budget = 7 * 60 * 1000) {
-  const covers = oracle.covers.filter((f) => fs.existsSync(path.join(root, f)));
-  const all = covers.flatMap((f) => mistakes(f, fs.readFileSync(path.join(root, f), 'utf8')));
+/** Plants one small mistake at a time in a clean copy, and counts how many the differential tests catch. */
+export function plant({ dir, env }, oracle, say, limit = 24, budget = 7 * 60 * 1000) {
+  const covers = oracle.covers.filter((f) => fs.existsSync(path.join(dir, f)));
+  const all = covers.flatMap((f) => mistakes(f, fs.readFileSync(path.join(dir, f), 'utf8')));
   const step = Math.max(1, all.length / limit);
   const chosen = Array.from({ length: Math.min(limit, all.length) }, (_, i) => all[Math.floor(i * step)]);
-  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fikr mistakes ')), 'copy');
-  const links = [];
   const until = Date.now() + budget;
   const test = () => spawnSync(oracle.checks.oracle, {
-    cwd: dir, shell: true, stdio: 'ignore', timeout: 90000, env: { ...process.env, CI: '1', ORACLE_EXAMPLES: '300' },
+    cwd: dir, shell: true, stdio: 'ignore', timeout: 90000, env: { ...process.env, CI: '1', ORACLE_EXAMPLES: '300', ...env },
   }).status === 0;
-  try {
-    git(['worktree', 'add', '-q', '--detach', dir, 'HEAD']);
-    fs.cpSync(path.join(root, 'spec', '.lake'), path.join(dir, 'spec', '.lake'), { recursive: true });
-    for (const d of ['node_modules', '.venv', 'venv', 'vendor']) {
-      if (fs.existsSync(path.join(root, d)) && !fs.existsSync(path.join(dir, d))) { fs.symlinkSync(path.join(root, d), path.join(dir, d), 'junction'); links.push(path.join(dir, d)); }
-    }
-    if (!test()) return { error: 'the differential tests do not pass in a clean copy of the last commit, so nothing can be learned from planted mistakes' };
-    let caught = 0;
-    let tried = 0;
-    const missed = [];
-    for (const m of chosen) {
-      if (Date.now() > until) break;
-      const p = path.join(dir, m.file);
-      const original = fs.readFileSync(p, 'utf8');
-      const lines = original.split('\n');
-      lines[m.line - 1] = m.text;
-      fs.writeFileSync(p, lines.join('\n'));
-      tried++;
-      if (test()) { missed.push(`${m.file}:${m.line}: ${m.text.trim()}`); say(`MISSED  ${missed.at(-1)}`); } else caught++;
-      fs.writeFileSync(p, original);
-    }
-    return { caught, tried, missed };
-  } finally {
-    for (const l of links) fs.rmSync(l, { force: true });
-    git(['worktree', 'remove', '--force', dir]);
-    fs.rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 3 });
+  if (!test()) return { error: 'the differential tests do not pass in a clean copy of the last commit, so nothing can be learned from planted mistakes' };
+  let caught = 0;
+  let tried = 0;
+  const missed = [];
+  for (const m of chosen) {
+    if (Date.now() > until) break;
+    const p = path.join(dir, m.file);
+    const original = fs.readFileSync(p, 'utf8');
+    const lines = original.split('\n');
+    lines[m.line - 1] = m.text;
+    fs.writeFileSync(p, lines.join('\n'));
+    tried++;
+    if (test()) { missed.push(`${m.file}:${m.line}: ${m.text.trim()}`); say(`MISSED  ${missed.at(-1)}`); } else caught++;
+    fs.writeFileSync(p, original);
   }
+  return { caught, tried, missed };
 }

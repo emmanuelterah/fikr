@@ -4,7 +4,7 @@
 // shell commands are matched by pattern. scripts/fikr.mjs checks the actual files again at every gate.
 import fs from 'node:fs';
 import path from 'node:path';
-import { findActive, nextStep } from './lib.mjs';
+import { REPORTS, findActive, nextStep } from './lib.mjs';
 import { ROOT, names } from './render.mjs';
 
 const harness = process.argv[process.argv.indexOf('--harness') + 1 || Infinity] || 'claude';
@@ -101,18 +101,20 @@ function userAsked(verb) {
   }
 }
 
+/** Antigravity only says whether a subagent is asking, and Cursor does not say reliably who is. */
+const isAgent = (name) => harness === 'cursor' || (harness === 'antigravity' ? input.subagent : input.role === name);
+const AUTHORS = { [REPORTS.review]: 'fikr:reviewer', [REPORTS.security]: 'fikr:ciso' };
+
 const cmd = input.command;
 if (cmd) {
-  const verb = cmd.match(/fikr\.mjs["']?\s+(approve|stop|resume)\b/)?.[1];
+  const verb = cmd.match(/fikr\.mjs["']?\s+["']?(approve|stop|resume)\b/)?.[1];
   if (verb && (active || harness === 'claude') && !userAsked(verb)) {
     deny(`only the user can do that. Ask them to type /fikr:${verb}.`);
   }
-  const verdict = cmd.match(/fikr\.mjs["']?\s+(review|security)\b/)?.[1];
+  const verdict = cmd.match(/fikr\.mjs["']?\s+["']?(review|security)\b/)?.[1];
   if (verdict) {
     const by = verdict === 'review' ? 'fikr:reviewer' : 'fikr:ciso';
-    // Antigravity only says whether a subagent is asking, and Cursor does not say reliably who is.
-    const right = harness === 'cursor' || (harness === 'antigravity' ? input.subagent : input.role === by);
-    if (!right) deny(`only the ${by} agent can record this verdict. Launch it and let it record its own.`);
+    if (!isAgent(by)) deny(`only the ${by} agent can record this verdict. Launch it and let it record its own.`);
   }
   if (active && /fikr\.mjs["']?\s+submit\b/.test(cmd)) fs.writeFileSync(path.join(active.root, '.fikr', 'hook'), harness);
 
@@ -121,7 +123,7 @@ if (cmd) {
   // Arguments must be bare words or double-quoted text without $, backtick or backslash, so no shell can expand them.
   const m = cmd.trim().match(/^node "([^"$`]+)" ([\w-]+)((?: +(?:[\w./:=@+,-]+|"[^"$`\\\r\n]*"))*)$/);
   if (m && m[1].replace(/\\/g, '/') === self) {
-    if (harness === 'claude' && /^(start|set-check|drop-check|submit|check|commit|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards)$/.test(m[2])) {
+    if (harness === 'claude' && /^(start|set-check|drop-check|use|leave|submit|check|commit|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards)$/.test(m[2])) {
       end(answer('allow', 'bookkeeping'));
     }
     end();
@@ -147,6 +149,9 @@ for (const file of input.files) {
     if (!inside(runDir)) deny(`only files in ${runDir} may be written under .fikr.`);
     const rel = path.relative(runDir, abs).replace(/\\/g, '/').toLowerCase();
     if (rel === 'state.json' || rel === 'report.md' || rel.startsWith('logs/')) deny(`${rel} is written by the Fikr script only.`);
+    if (AUTHORS[rel] && state.stage === 'build' && !isAgent(AUTHORS[rel])) {
+      deny(`only the ${AUTHORS[rel]} agent writes ${rel}. If a finding is wrong, say why in notes.md, and the next round will judge it.`);
+    }
     if (rel === 'plan.md' && state.stage === 'build') {
       deny('the approved plan is frozen. If it is wrong, run reopen, revise it, and get it approved again.');
     }

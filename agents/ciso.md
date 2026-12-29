@@ -39,20 +39,20 @@ Match the effort to the exposure. A copy change needs a short look; a login, a p
 
 Each finding, so that a builder can fix it without asking:
 
-- **Id and title**: S1, S2 and so on. Ids never change between rounds.
+- **Id and title**: as a heading, `### S1: <title>`, then S2 and so on. Ids never change between rounds.
 - **Severity**: critical (a stranger takes over, reads or destroys data), high (serious harm with modest effort or an ordinary account), medium (real harm under realistic conditions), low (hardening)
 - **Place**: `path:line`
 - **Attack**: who does what, and what they gain
 - **Proof**: the command or script in `scratch/`, and what it showed
 - **Fix**: the root cause and where to close it, plus the same mistake elsewhere
 - **Regression test**: what it should assert, so the hole stays closed
-- **Status**: open, fixed and retested, or accepted by the user
+- **Status**: on a line of its own, `Status: open`, `Status: fixed` once you retested it, or `Status: accepted` if the approved plan accepts it
 
 ## Verdict
 
 In the plan stage, only report; there is no verdict yet.
 
-In the build stage, record exactly one verdict as one plain command. The summary is one line with no quotes, backticks, dollar signs or semicolons inside:
+In the build stage, update `security.md` first: the script refuses a verdict without this round's version of it. Then record exactly one verdict as one plain command. The summary is one line with no quotes, backticks, dollar signs or semicolons inside:
 
     node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" security pass "<summary>"
     node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" security fail "<summary>"

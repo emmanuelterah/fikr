@@ -54,18 +54,32 @@ That is the Claude Code spelling. Codex uses `$fikr-feature`. The others use `/f
 
 A run belongs to the project, not to the tool. You can plan in one tool, use resume in another, and continue there.
 
-Commit or stash your own changes before you start. Fikr refuses to mix them with its work.
+Commit or stash your own changes before you start. Fikr refuses to mix them with its work. Files you have not added to git yet can stay: Fikr leaves them alone, and the checks do not see them.
 
 ## How a run goes
 
 1. **Plan.** Agents study the project and Claude writes a plan. No project file may change yet.
 2. **You approve.** Ask for changes in plain words, or type `/fikr:approve`.
-3. **Build.** One agent builds one task at a time. A commit goes through only if the checks passed on exactly that code.
-4. **Review.** A fresh agent that did not write the code tries to break it. Blocking findings are fixed and reviewed again.
+3. **Build.** One agent builds one task at a time. A commit goes through only if the checks passed on exactly that code, in a clean copy of it.
+4. **Review.** A fresh agent that did not write the code tries to break it. It writes what it found to a file, so the findings survive a closed session. Blocking ones are fixed and reviewed again.
 5. **Attack, when there is something to attack.** Alongside the reviewer, the CISO agent plays the attacker: threat model, hostile inputs, attempts to reach other users' data. Proven holes go to the builder with a test that repeats the attack, and the CISO then attacks again.
 6. **Finish.** You get a report and a branch named `fikr/<name>`. You merge and push.
 
 It stops and asks you after six failed checks in a row, three failed reviews or security tests, or when it needs something irreversible.
+
+## Where the checks run
+
+Not in your folder, but in a temporary copy that holds exactly what will be committed. So a branch cannot pass because of a file that git ignores, a file you never added, or something left over on your computer. The copy also gets your installed packages (`node_modules`, Python environments, `vendor`, Cargo's `target`), without taking extra space when it is on the same drive. It is deleted afterwards.
+
+You decide about exceptions when you approve the plan:
+
+- **An ignored file the checks need**, such as `.env`. They get their own copy of it, and it is never committed.
+- **An untracked file of yours that belongs to the work.** It is committed with it.
+- **A tool that cannot run in a copy.** That check runs in your folder, and the report says that nothing shows its result holds for a fresh clone.
+
+A check that corrects files, such as a formatter that writes, fails when it changes something, because the correction would not be in the commit.
+
+What this does not catch: a package that is installed on your computer but not listed in the project. Yarn's Plug'n'Play and compiled Python packages in editable mode may need the last exception.
 
 ## Code standards
 
@@ -104,10 +118,11 @@ A script and a hook enforce these, so they do not depend on the model rememberin
 
 - Edits to project files with Claude's edit tools are blocked before approval, and a plan is not accepted if files changed some other way.
 - Claude cannot approve, resume or stop a run. Only you can.
-- Every run needs a pass from the reviewer, and from the CISO when the change is risky. Only they can record it, and any code change afterwards makes it out of date.
+- Every run needs a pass from the reviewer, and from the CISO when the change is risky. Only they can record it, only after writing down what they found, and any code change afterwards makes it out of date.
 - A Lean spec you approved, its tests and the way they run cannot change without your approval.
 - The CISO cannot edit project files, and commands that name a target outside your machine are blocked. The hook cannot see inside a script the CISO writes; there it relies on its instructions.
 - Pushing, merging, rebasing, hard resets and direct commits are blocked during a run.
+- A commit holds exactly the code that was checked. If one of your own git hooks changes it, it must be checked again before the run can finish.
 - Commits that contain `.env` files, keys, common secret formats or `node_modules` are refused.
 
 ### When the CISO runs
@@ -136,7 +151,7 @@ The quality of the plan, the code and the review still depends on the model. Rea
 
 ## Files it creates
 
-Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `notes.md`, `security.md`, `report.md` and the logs. Git ignores the folder.
+Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `notes.md`, `review.md`, `security.md`, `report.md` and the logs. Git ignores the folder.
 
 ## Change it to suit you
 
@@ -150,6 +165,7 @@ Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `no
 | What counts as sensitive | `scripts/risk.mjs` |
 | Which mistakes are planted, and what a spec may not contain | `scripts/oracle.mjs` |
 | Blocked commands | `scripts/guard.mjs` |
+| What the clean copy for the checks holds | `scripts/copy.mjs` |
 | Retry limits, check detection, secret patterns | `scripts/fikr.mjs` |
 | Support for a tool | `install.mjs`, and the top of `scripts/guard.mjs` |
 
