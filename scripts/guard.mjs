@@ -4,7 +4,9 @@
 // shell commands are matched by pattern. scripts/fikr.mjs checks the actual files again at every gate.
 import fs from 'node:fs';
 import path from 'node:path';
-import { REPORTS, findActive, nextStep } from './lib.mjs';
+import { spawnSync } from 'node:child_process';
+import { danger, sameOrAbove, unquoted, writesTo } from './danger.mjs';
+import { BROKEN, REPORTS, findActive, nextStep, seal } from './lib.mjs';
 import { ROOT, names } from './render.mjs';
 
 const harness = process.argv[process.argv.indexOf('--harness') + 1 || Infinity] || 'claude';
@@ -30,7 +32,7 @@ function read(i) {
   }
   return {
     event: EVENT[i.hook_event_name], cwd: i.cwd || i.workspace_roots?.[0] || process.env.CLAUDE_PROJECT_DIR,
-    session: i.session_id || i.conversation_id, role: i.agent_type?.replace(/^fikr[:-]/, 'fikr:'), prompt: i.prompt,
+    mode: i.permission_mode, session: i.session_id || i.conversation_id, role: i.agent_type?.replace(/^fikr[:-]/, 'fikr:'), prompt: i.prompt,
     ...byName(i.tool_name || '', i.tool_input, /^(Bash|PowerShell|Shell|bash|shell|run_terminal_command|run_terminal_cmd)$/, /^(Write|Edit|NotebookEdit|Delete|write|edit|patch|apply_patch|search_replace|hashline_edit)$/),
   };
 }
@@ -65,10 +67,17 @@ function foreignTarget(cmd) {
 
 let input;
 try { input = read(JSON.parse(fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, ''))); } catch { end(); }
+// A hook that crashes lets everything through, so during a run a fault in it refuses instead.
+process.on('uncaughtException', (e) => {
+  if (active && input.event === 'tool') deny(`its hook failed (${e.message}), so it cannot tell whether this is allowed. Stop, and tell the user.`);
+  process.exit(1);
+});
+seal(''); // makes the key now if there is none, because a tool may run the script itself where it cannot write to the home folder
 const active = findActive(input.cwd);
 
 if (input.event === 'start') {
   if (!active) end();
+  if (active.broken) end(names(`Fikr: run ${active.id || '(unknown)'} is active here, but ${BROKEN[active.broken]}`, harness));
   const mine = harness === 'claude' && active.state.session === input.session;
   const text = names(`An unfinished Fikr run exists in this project: ${active.id} (${active.state.kind}, stage ${active.state.stage}).\n` +
     (mine
@@ -81,10 +90,12 @@ if (input.event === 'start') {
 // Claude Code runs these when the user types them, before the model sees anything. In other tools the model runs the
 // command, so the hook notes what the user's latest message asked for, and the script uses that note up.
 const intent = active && path.join(active.root, '.fikr', 'intent');
+/** The user's word, in a form that only this hook can write. It holds for an hour. */
+const word = (verb, at) => `${verb} ${at} ${seal(`${verb} ${at} ${active.id}`) || ''}`;
 if (input.event === 'prompt') {
   if (active) {
     const verb = typed(input.prompt);
-    if (verb) fs.writeFileSync(intent, verb);
+    if (verb) fs.writeFileSync(intent, word(verb, Date.now()));
     else fs.rmSync(intent, { force: true });
   }
   end(harness === 'cursor' ? { continue: true } : undefined);
@@ -95,7 +106,9 @@ function userAsked(verb) {
   if (harness === 'claude') return false;
   if (harness === 'antigravity') return typed(input.prompt) === verb;
   try {
-    return fs.readFileSync(intent, 'utf8') === verb; // fikr.mjs removes it once used
+    const said = fs.readFileSync(intent, 'utf8'); // fikr.mjs removes it once used
+    const at = Number(said.split(' ')[1]);
+    return said === word(verb, at) && Date.now() - at < 3600000;
   } catch {
     return false;
   }
@@ -116,7 +129,7 @@ if (cmd) {
     const by = verdict === 'review' ? 'fikr:reviewer' : 'fikr:ciso';
     if (!isAgent(by)) deny(`only the ${by} agent can record this verdict. Launch it and let it record its own.`);
   }
-  if (active && /fikr\.mjs["']?\s+submit\b/.test(cmd)) fs.writeFileSync(path.join(active.root, '.fikr', 'hook'), harness);
+  if (active && !active.broken && /fikr\.mjs["']?\s+submit\b/.test(cmd)) fs.writeFileSync(path.join(active.root, '.fikr', 'hook'), harness);
 
   // Skip Claude Code's permission prompt for Fikr's bookkeeping, only when the whole command is one plain call to this script.
   // `baseline` is left out on purpose: it runs project commands the user has not approved yet. So is `not-secret`, since
@@ -136,8 +149,40 @@ if (cmd && input.role === 'fikr:ciso') {
   if (outside) deny(`security tests stay on this machine, and this command targets ${outside}. Attack a local copy instead.`);
 }
 
-if (!active || (active.state.session && active.state.session !== input.session)) end();
+// --- What would switch Fikr off, or cannot be undone --------------------------
+/** Settings that load hooks and permissions, what git does behind the scenes, and the key that marks Fikr's own records. */
+const CONTROLS = /(^|[\\/"'\s=])(\.claude[\\/]+(settings(\.local)?\.json|hooks[\\/]|plugins[\\/])|\.codex[\\/]+(hooks\.json|config\.toml)|\.cursor[\\/]+hooks\.json|\.grok[\\/]+hooks[\\/]|\.gemini[\\/]+config[\\/]+plugins[\\/]|opencode[\\/]+plugins?[\\/]|\.git[\\/]+(config|hooks|info|HEAD|refs|index|objects)\b|\.fikr-key\b)/i;
+/** Whether a path belongs to Fikr itself. Someone who works on Fikr with Fikr may change it. */
+const isFikr = (abs) => sameOrAbove(ROOT, abs) && !sameOrAbove(ROOT, active.root) && !sameOrAbove(active.root, ROOT);
+
+if (!active || (!active.broken && active.state.session && active.state.session !== input.session)) end();
 const { root, runDir, state } = active;
+
+if (active.broken) {
+  // Reading stays possible, and so do the commands with which the user sorts this out.
+  if (input.files.some((f) => sameOrAbove(root, path.resolve(input.cwd || root, f))) || (cmd && (writesTo(cmd, () => true) || /\bgit\b.*\b(add|commit|push|reset|checkout|restore|switch|merge)\b/.test(unquoted(cmd))))) deny(BROKEN[active.broken]);
+  end();
+}
+for (const file of input.files) {
+  const abs = path.resolve(input.cwd || root, file);
+  if (CONTROLS.test(abs)) deny(`${file} decides which hooks and permissions apply, or what git does unseen. During a run, only the user changes it.`);
+  if (isFikr(abs)) deny('Fikr does not let an agent change the rules it is held to. If Fikr has a fault, tell the user.');
+}
+if (cmd) {
+  if (/\.fikr-key\b/.test(cmd)) deny('that key marks what Fikr wrote itself, and nobody else needs it.');
+  // Feeding this hook a made-up message, or using its key, would forge the word of the user.
+  if (isFikr(path.join(ROOT, 'scripts')) && /\b(node|bun|deno)\b[^\n]*\b(guard|lib)\.mjs\b/.test(cmd) && /fikr/i.test(cmd)) deny('only the tool itself calls that script. It records what the user said.');
+  if (writesTo(cmd, (text) => CONTROLS.test(text))) deny('that would change which hooks and permissions apply, or what git does unseen. During a run, only the user does that.');
+  if (isFikr(path.join(ROOT, 'scripts')) && writesTo(cmd, (text) => text.replace(/\\/g, '/').includes(`${ROOT}/`))) deny('Fikr does not let an agent change the rules it is held to. If Fikr has a fault, tell the user.');
+  const risk = danger(cmd, { cwd: input.cwd || root, root, keep: state.preexisting || [] });
+  if (risk) {
+    // Only where Claude Code really asks can the question be left to it. With approvals switched off, nobody would see it.
+    const asks = harness === 'claude' && risk.level === 'ask' && /^(default|acceptEdits|plan)$/.test(input.mode || '');
+    const why = `this ${risk.why}. That cannot be undone`;
+    if (asks) end(answer('ask', `${why}. Allow it only if you are sure.`));
+    deny(`${why}, so an agent does not do it. Explain to the user what you want to run and why, and let them run it themselves.`);
+  }
+}
 
 // --- File edits ------------------------------------------------------------
 for (const file of input.files) {
@@ -176,13 +221,28 @@ for (const file of input.files) {
 // --- Shell commands --------------------------------------------------------
 if (cmd) {
   if (/\.fikr[\\/]+(active\b|intent\b|hook\b|\S*state\.json)/.test(cmd)) deny('use the status command instead of touching Fikr state files.');
-  const git = (verbs) => new RegExp(
-    `\\bgit(?:\\.exe)?(?:\\s+-[cC]\\s+(?:"[^"]*"|'[^']*'|\\S+)|\\s+--?[\\w-]+(?:=\\S+)?)*\\s+(?:${verbs})`).test(cmd);
-  if (git('push\\b')) deny('work stays local. The user pushes.');
+  // A search for "git push" or a note about it does nothing, so only what would run is looked at.
+  const line = unquoted(cmd);
+  const git = (verbs, flags) => new RegExp(
+    `\\bgit(?:\\.exe)?["']?(?:\\s+-[cC]\\s+(?:"[^"]*"|'[^']*'|\\S+)|\\s+--?[\\w-]+(?:=\\S+)?)*\\s+(?:${verbs})`, flags).test(line);
+  if (git('(?:push|send-pack|lfs\\s+push|subtree\\s+push)\\b')) deny('work stays local. The user pushes.');
+  if (/\b(gh|glab|hub)\s+(pr|mr)\s+(create|merge|close|ready|edit|review|accept)\b|\bgh\s+(repo\s+(create|delete|sync|edit|archive|rename|fork)|release\s+(create|delete|upload|edit)|workflow\s+(run|disable|enable)|run\s+(cancel|rerun|delete)|secret\s+(set|delete)|variable\s+(set|delete)|issue\s+(create|close|delete|edit|comment)|api\b.*(-X|--method)[\s=]*(POST|PUT|PATCH|DELETE)|api\b.*\s-[fF]\s)/i.test(line)) deny('what others see on GitHub or GitLab is up to the user.');
   if (git('commit\\b(?!-)')) deny('commit through the Fikr commit command, so that checks are proven first.');
-  if (git('(?:merge|rebase|cherry-pick|pull|filter-branch|filter-repo|update-ref)\\b(?!-)')) deny('history and branch integration belong to the user.');
+  if (git('(?:merge|rebase|cherry-pick|pull|revert|am|filter-branch|filter-repo|update-ref|replace|symbolic-ref|commit-tree|fast-import)\\b(?!-)')) deny('history and branch integration belong to the user.');
   if (git('(?:reset\\s+(?:\\S+\\s+)*--(?:hard|merge|keep)|clean\\s+(?:\\S+\\s+)*-\\w*f|clean\\s+(?:\\S+\\s+)*--force|branch\\s+(?:\\S+\\s+)*(?:-[dDmMfC]|--delete|--force)|switch\\b|checkout\\s+(?:-[bB]|--orphan|-f|--force)|(?:checkout|restore)\\s+(?:\\S+\\s+)*\\.(?:\\s|$)|stash(?!\\s+(?:list|show)))')) {
     deny('that git command can discard work or leave the run branch. Undo specific files by editing them.');
+  }
+  if (git('(?:tag\\s+(?:\\S+\\s+)*-d|worktree\\s+(?:remove|prune)|reflog\\s+(?:expire|delete)|gc\\b.*--prune|prune\\b|remote\\s+(?:add|set-url|remove|rm|rename)|update-index\\s+.*--(?:no-)?(?:assume-unchanged|skip-worktree)|config\\s+(?!.*--(?:get|list))(?:--\\w+\\s+)*(?:core\\.(?:hookspath|excludesfile|worktree|bare)|alias\\.|include))', 'i')) {
+    deny('that removes history, hides changes or alters what git does unseen. It is up to the user.');
+  }
+  // `git checkout main` leaves the branch like `git switch main`. A path is a file to undo, and a whole folder is too much.
+  const to = line.match(/\bgit(?:\.exe)?\s+(?:-\S+\s+)*(checkout|restore)\s+((?:[^;&|\n]|&(?!&))*)/);
+  if (to) {
+    const given = to[2].trim().split(/\s+/).filter((w) => w === '-' || (w && !w.startsWith('-')));
+    const isCommit = (w) => spawnSync('git', ['rev-parse', '--verify', '-q', `${w.replace(/^["']|["']$/g, '')}^{commit}`], { cwd: input.cwd || root }).status === 0 || w === '-';
+    const kind = (w) => { try { return fs.statSync(path.resolve(input.cwd || root, w)).isDirectory() ? 'folder' : 'file'; } catch { return 'none'; } };
+    if (given.some((w) => kind(w) === 'folder')) deny('that discards the changes in a whole folder. Undo specific files by editing them.');
+    if (to[1] === 'checkout' && given.length === 1 && !/\s--(\s|$)/.test(` ${to[2]} `) && kind(given[0]) === 'none' && isCommit(given[0])) deny('that leaves the branch of the run.');
   }
 }
 end();

@@ -183,7 +183,7 @@ function undocumentedPython(code, text, i) {
 }
 
 /** The offset after the bracket that closes the block opened just before `from`. */
-function closing(code, from) {
+export function closing(code, from) {
   let depth = 1;
   let at = from;
   for (; at < code.length && depth; at++) { if (code[at] === '{') depth++; else if (code[at] === '}') depth--; }

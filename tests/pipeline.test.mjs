@@ -1,5 +1,5 @@
 // Run with: node --test
-import test, { after } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,54 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { findings } from '../scripts/lib.mjs';
 import { exposure, readChange } from '../scripts/risk.mjs';
 import { hint, scanLine, scanPath } from '../scripts/secrets.mjs';
-
-const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
-const FIKR = path.join(scripts, 'fikr.mjs');
-const GUARD = path.join(scripts, 'guard.mjs');
-const INSTALL = path.join(scripts, '..', 'install.mjs');
-const made = [];
-const temp = (name) => { made.push(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name)))); return made.at(-1); };
-after(() => { for (const dir of made) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); });
-const slash = (p) => p.replace(/\\/g, '/');
-
-function project({ git = true, commit = true, pkg = true } = {}) {
-  const dir = temp('fikr test ');
-  const env = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' };
-  const p = {
-    dir,
-    write(f, text) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text); },
-    read: (f) => fs.readFileSync(path.join(dir, f), 'utf8'),
-    git(...a) { const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8', env }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); },
-    /** What the reviewer or the CISO writes before a verdict. No two are alike, as with real ones. */
-    report(key, word, _, text = word === 'fail' ? `### ${key === 'review' ? 'B' : 'S'}1: Something breaks\nStatus: open\n` : 'Nothing found.\n') {
-      p.rounds = (p.rounds || 0) + 1;
-      p.write(path.join(p.run, `${key}.md`), `# Round ${p.rounds}\n${text}`);
-    },
-    fikr(...a) { if (['review', 'security'].includes(a[0]) && !p.byHand) p.report(...a); const r = spawnSync(process.execPath, [FIKR, ...a], { cwd: dir, encoding: 'utf8', env }); assert.equal(r.stderr, ''); return { code: r.status, out: r.stdout }; },
-    ok(...a) { const r = p.fikr(...a); assert.equal(r.code, 0, r.out); assert.doesNotMatch(r.out, /^REFUSED/m); return r.out; },
-    no(re, ...a) { const r = p.fikr(...a); assert.match(r.out, /^REFUSED/m); assert.match(r.out, re); },
-    hook(input) {
-      const r = spawnSync(process.execPath, [GUARD], { cwd: dir, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's1', cwd: dir, ...input }) });
-      assert.equal(r.status, 0, r.stderr);
-      return r.stdout ? (r.stdout.startsWith('{') ? JSON.parse(r.stdout).hookSpecificOutput.permissionDecision : r.stdout) : 'none';
-    },
-    bash(command, extra) { return p.hook({ tool_name: 'Bash', tool_input: { command }, ...extra }); },
-    edit(f, extra) { return p.hook({ tool_name: 'Edit', tool_input: { file_path: path.join(dir, f) }, ...extra }); },
-    get run() { return path.join('.fikr', 'runs', fs.readFileSync(path.join(dir, '.fikr', 'active'), 'utf8').trim()); },
-    plan(n = 1, risk = 'Risk: high, for the test', lint = 'Lint: none, test project') {
-      const tasks = Array.from({ length: n }, (_, i) => `### T${i + 1}: Task ${i + 1}\nFiles: a.txt\nDone when: it works\n`).join('\n');
-      p.write(path.join(p.run, 'plan.md'), `# X\n## Goal\ng\n## Approach\na\n## Security\n${risk}\n## Tasks\n${tasks}\n## Verification\n${lint}\n`);
-    },
-    begin(n, risk) { p.ok('start', 'feature', 'demo thing', '--session', 's1'); p.plan(n, risk); p.ok('submit'); p.ok('approve', '--session', 's1'); },
-  };
-  if (git) p.git('init', '-q', '-b', 'main');
-  if (pkg) {
-    p.write('package.json', JSON.stringify({ scripts: { test: 'node check.cjs' } }));
-    p.write('check.cjs', "process.exit(require('fs').existsSync('broken') ? 1 : 0)");
-  }
-  if (git && commit) { p.git('add', '-A'); p.git('commit', '-q', '--allow-empty', '-m', 'init'); }
-  return p;
-}
+import { FIKR, GUARD, INSTALL, project, scripts, slash, temp } from './project.mjs';
 
 test('a full run: every gate holds, then finish writes the report', () => {
   const p = project();

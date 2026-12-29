@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { asksIfTested } from './integrity.mjs';
 import { ROOT } from './render.mjs';
 
 export const LOCK = 'spec/oracle.lock.json';
@@ -248,7 +249,9 @@ export function violations(root, oracle, files, changed) {
   for (const f of changed) {
     const p = path.join(root, f);
     if (oracle.files[f] || f === LOCK || /\.(md|txt|ya?ml)$/i.test(f) || !fs.existsSync(p) || fs.statSync(p).size > 1 << 20) continue;
-    const hit = fs.readFileSync(p, 'utf8').match(BORROWS);
+    const text = fs.readFileSync(p, 'utf8');
+    if (oracle.covers.includes(f) && asksIfTested(f, text)) out.push(`${f} asks whether it is being tested. Its answers must be the same for everyone`);
+    const hit = text.match(BORROWS);
     if (hit) out.push(`${f} refers to the spec or its tests ("${hit[0]}"). Production code must stand on its own`);
   }
   return out;

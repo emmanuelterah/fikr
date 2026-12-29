@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { leanCode, mistakes, python, scan } from '../scripts/oracle.mjs';
+import { leanCode, mistakes, python, scan, violations } from '../scripts/oracle.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIKR = path.join(here, '..', 'scripts', 'fikr.mjs');
@@ -16,6 +16,7 @@ const skip = spawnSync('lake', ['--version']).status !== 0 || !python() ? 'needs
 const made = [];
 after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 }); });
 const temp = () => { made.push(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fikr test ')))); return made.at(-1); };
+process.env.FIKR_KEY_DIR = temp();
 
 const GOOD = fs.readFileSync(path.join(here, 'wallet.py.txt'), 'utf8');
 const PLAN = (covers = 'src/wallet.py') => `# X
@@ -81,6 +82,14 @@ test('scan: finds what lake build --wfail lets through, and ignores comments and
   assert.equal(leanCode('a\n/- b\nc -/ d').split('\n').length, 3);
 });
 
+test('covered code may not find out that it is being tested', () => {
+  const dir = temp();
+  const judged = (text, covers = ['a.py']) => { fs.writeFileSync(path.join(dir, 'a.py'), text); return violations(dir, { files: {}, runner: {}, covers }, ['a.py'], ['a.py']); };
+  for (const bad of ["import sys\nLIMIT = 1 if 'hypothesis' in sys.modules else 10\n", 'import os\nLIMIT = 1 if os.environ.get("PYTEST_VERSION") else 10\n', 'import inspect\nT = any("pytest" in f.filename for f in inspect.stack())\n']) assert.match(judged(bad).join(), /asks whether it is being tested/, bad);
+  assert.deepEqual(judged('LIMIT = 10  # checked with hypothesis\n'), []);
+  assert.deepEqual(judged("NAMES = ['pytest']\n", []), []);
+});
+
 test('mistakes are planted in code, not in text, comments or imports', () => {
   const found = mistakes('a.py', 'import x == 1\n"""doc < 1\n a == b\n"""\n# a == b\nif a <= 10 and b == "x == 1":  # c == d\n').map((m) => m.text.split(':')[0]);
   assert.deepEqual(found, ['if a < 10 and b == "x == 1"', 'if a <= 11 and b == "x == 1"', 'if a <= 10 or b == "x == 1"', 'if a <= 10 and b != "x == 1"']);
@@ -143,6 +152,7 @@ test('a verified run, start to finish, with every way to cheat refused', { skip 
   undo('conftest.py', 'collect_ignore = ["tests"]\n', /changes how the tests run/);
   undo('pyproject.toml', '[tool.pytest.ini_options]\naddopts = "--co"\n', /changes how the tests run/);
   undo('src/wallet.py', `import subprocess\n# ask spec/.lake/build/bin/oracle\n${GOOD}`, /must stand on its own/);
+  undo('src/wallet.py', `import sys\n${GOOD}\nLOOSE = 'hypothesis' not in sys.modules\n`, /asks whether it is being tested/);
 
   // Real mistakes, each of the kind that ordinary tests miss.
   for (const [from, to] of [

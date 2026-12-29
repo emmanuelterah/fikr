@@ -16,6 +16,7 @@ Work through these:
 1. **The goal.** Go through the plan's Goal, each "Done when", and Verification. Find the code and the test that prove each one. Unproven means not done.
 2. **Correctness.** Trace the main path, then try to break it: empty, huge, malformed, repeated, concurrent, failing dependency, no permission, old data.
 3. **Tests.** Would they fail if the feature were broken? Look for tests that assert nothing, mock the thing under test, or were weakened, skipped or deleted in this diff.
+   `status` lists changes to tests and checks as C1, C2 and so on. Look at each one in the diff. Is it what the plan asked for, or does it hide that something no longer works? Compare with the old version: `git show <base>:<path>`. Code that asks whether it is being tested, or that knows the inputs of a test, is a blocking finding. The list comes from patterns, so look for what it missed as well.
 4. **Safety.** Destructive operations, lost data, migrations, new dependencies. Then security: run the `status` command. If it says the CISO is needed, he attacks the code separately, but report any hole you see. If not, you are the only one looking, so check that the change really has nothing to attack: no input from users or other systems, no access check, secret, command, file, query, raw HTML, outside call, dependency or setting. If you find any, call him in with `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" raise "<reason>"` and say so in your report.
 5. **The standards.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" standards`. The script has checked what it can; you judge the rest:
    - Does each unit have one job? Are rules, storage, outside services and input or output apart, with dependencies pointing inwards? Is any rule written twice?
@@ -41,13 +42,16 @@ Write `review.md` in the run folder before you give a verdict. Whoever fixes thi
     Fix: <the root cause, and where to close it>
     Test: <what a test should assert, so it stays closed>
 
+    ## Tests and checks
+    C1: <what was changed, and why that is right, or the B number if it is not>
+
     ## Worth knowing
     <at most five notes that do not block>
 
     ## Not verified
     <what you could not check>
 
-Only blocking findings get a `### B` heading. In a later round, update the file: keep every id, set `Status: fixed` or `Status: rejected` with a line on how you know, and number new findings after the last one. Always write it with your file tool; the script refuses a verdict without it.
+Only blocking findings get a `### B` heading. In a later round, update the file: keep every id, set `Status: fixed` or `Status: rejected` with a line on how you know, and number new findings after the last one. Always write it with your file tool; the script refuses a verdict without it, and without a line for every C that `status` lists. The user reads those lines in the final report.
 
 If the checks are out of date, stop and tell the lead to run them. Otherwise record exactly one verdict, as one plain command. The summary is one line with no quotes, backticks, dollar signs or semicolons inside:
 

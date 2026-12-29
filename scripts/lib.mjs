@@ -1,19 +1,45 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
-/** Walk up from `from` to the folder that holds an active Fikr run. No git calls: this runs on every tool use. */
+const KEY = path.join(process.env.FIKR_KEY_DIR || os.homedir(), '.fikr-key');
+/** The key that marks what Fikr wrote itself. It is made once, outside every project. Null where the home folder cannot be written. */
+function key() {
+  const load = () => { try { return fs.readFileSync(KEY, 'utf8').trim(); } catch { return null; } };
+  if (!load()) try { fs.writeFileSync(KEY, `${crypto.randomBytes(32).toString('hex')}\n`, { flag: 'wx', mode: 0o600 }); } catch { /* read-only home, or another command was first */ }
+  return load();
+}
+/** A mark that only someone with the key can make. */
+export const seal = (text) => { const k = key(); return k && crypto.createHmac('sha256', k).update(text).digest('hex').slice(0, 32); };
+/** The text of a run's state, sealed. */
+export function sealed(state) {
+  const body = JSON.parse(JSON.stringify({ ...state, seal: undefined }));
+  return `${JSON.stringify({ ...body, seal: seal(JSON.stringify(body)) }, null, 2)}\n`;
+}
+/** What is wrong with a state's seal: 'changed', 'unsealed', or null. Without a key there is nothing to compare. */
+function doubt({ seal: mark, ...body }) {
+  const right = seal(JSON.stringify(body));
+  return !right || mark === right ? null : mark ? 'changed' : 'unsealed';
+}
+
+/**
+ * Walk up from `from` to the folder that holds an active Fikr run. No git calls: this runs on every tool use.
+ * `broken` says that the state is unreadable or was changed by something else. Nothing may go on then.
+ */
 export function findActive(from) {
   let dir = path.resolve(from || '.');
   for (;;) {
     const marker = path.join(dir, '.fikr', 'active');
     if (fs.existsSync(marker)) {
+      let id = '';
+      try { id = fs.readFileSync(marker, 'utf8').trim(); } catch { /* told apart below */ }
+      const runDir = path.join(dir, '.fikr', 'runs', id || 'unknown');
       try {
-        const id = fs.readFileSync(marker, 'utf8').trim();
-        const runDir = path.join(dir, '.fikr', 'runs', id);
         const state = JSON.parse(fs.readFileSync(path.join(runDir, 'state.json'), 'utf8'));
-        return { root: dir, id, runDir, state };
+        return { root: dir, id, runDir, state, broken: doubt(state) };
       } catch {
-        return null;
+        return { root: dir, id, runDir, state: { id, stage: 'plan', session: null, tasks: [], checks: {}, preexisting: [] }, broken: 'unreadable' };
       }
     }
     const up = path.dirname(dir);
@@ -21,6 +47,13 @@ export function findActive(from) {
     dir = up;
   }
 }
+
+/** What to say about a run whose state cannot be trusted. */
+export const BROKEN = {
+  changed: 'state.json was changed by something other than Fikr, so nothing in it can be trusted: not the approval, not the checks, not the verdicts. Stop, and tell the user exactly that. They can type /fikr:resume, which has the plan approved and everything proven again, or /fikr:stop.',
+  unsealed: `state.json does not carry the mark of Fikr. Either the run is from before Fikr marked its records, or something removed the mark. Stop, and tell the user exactly that. They can type /fikr:resume, which has the plan approved and everything proven again, or /fikr:stop. If it happens again and again, this tool keeps Fikr from reading ${KEY}, and FIKR_KEY_DIR can name another folder outside the project.`,
+  unreadable: 'the state of this run cannot be read, so Fikr does not know what was approved or checked. Stop, and tell the user. They can restore state.json, or type /fikr:stop and start again.',
+};
 
 /** Where each verdict's findings are kept, in the run folder. */
 export const REPORTS = { review: 'review.md', security: 'security.md' };
