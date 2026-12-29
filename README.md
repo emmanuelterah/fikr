@@ -123,13 +123,29 @@ A script and a hook enforce these, so they do not depend on the model rememberin
 - The CISO cannot edit project files, and commands that name a target outside your machine are blocked. The hook cannot see inside a script the CISO writes; there it relies on its instructions.
 - Pushing, merging, rebasing, hard resets and direct commits are blocked during a run.
 - A commit holds exactly the code that was checked. If one of your own git hooks changes it, it must be checked again before the run can finish.
-- Commits that contain `.env` files, keys, common secret formats or `node_modules` are refused.
+- Commits that would put a secret in the history are refused: more than 55 formats of keys and tokens, private keys, passwords in code, settings and addresses, new `.env` files, credential files, databases and `node_modules`. See below.
+
+### Secrets
+
+Before each commit, a script reads every added line and the name of every new file. It never prints the value, only where it is and what it looks like.
+
+- **Certain ones** cannot be committed at all: a live Stripe key, a GitHub token, a private key. Their format can be nothing else.
+- **Likely ones** can turn out to be harmless: a password-like value, a test key, anything in a test file. The agent can clear one with a reason, Claude Code asks you first unless you turned its questions off, and the reviewer and the final report show it again.
+
+If you have [gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or later installed, Fikr uses it as well, with your project's own rules for it.
+
+A secret without a known format, such as a password that is an ordinary word, can still slip through. And what was committed before Fikr came is not searched.
 
 ### When the CISO runs
 
 The plan rates the change low or high risk and says why, and you approve that with the rest. Low is for wording, styling, documentation and internal refactoring. High brings the CISO in.
 
-A low rating is checked. When the work is committed, the script reads the changed files and lines. If they touch dependencies, configuration, login, access, user input, commands, files, databases, outside services, payments or personal data, the CISO must pass the code after all. It would rather call him too often than too rarely. The reviewer, Claude or you can also call him in at any time. Nobody can send him away without a new plan that you approve. `/fikr:security` always uses him.
+A low rating is checked. When the work is committed, the script reads every changed file and line:
+
+- **Files.** Text, styles, images, translations and tests are harmless. Source code is read line by line. Any other kind of file, such as `firestore.rules`, `vercel.json` or a `Makefile`, calls him, because the script cannot judge it.
+- **Lines.** Comments, indentation and the text a page shows do not count. What is left calls him when it touches login, access, secrets, user input, routes, commands, files, databases, outside services, AI models, redirects, raw HTML, payments, personal data, or a safeguard such as a sanitizer or a blocklist.
+
+It would rather call him too often than too rarely. Tried on 468 commits from five open-source web projects, it called him for 90% of those that mention security, for about 85% of features and refactorings, and for 20% of documentation and 14% of styling changes. It judges by patterns, so it can miss something: a low rating still needs your eye. The reviewer, Claude or you can also call him in at any time. Nobody can send him away without a new plan that you approve. `/fikr:security` always uses him.
 
 How much of this the hook can enforce depends on the tool:
 
@@ -166,7 +182,8 @@ Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `no
 | Which mistakes are planted, and what a spec may not contain | `scripts/oracle.mjs` |
 | Blocked commands | `scripts/guard.mjs` |
 | What the clean copy for the checks holds | `scripts/copy.mjs` |
-| Retry limits, check detection, secret patterns | `scripts/fikr.mjs` |
+| What counts as a secret | `scripts/secrets.mjs` |
+| Retry limits, check detection | `scripts/fikr.mjs` |
 | Support for a tool | `install.mjs`, and the top of `scripts/guard.mjs` |
 
 After an edit, run `node --test` in this folder. Then run `/reload-plugins` in Claude Code, and `node install.mjs` for the other tools.

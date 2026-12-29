@@ -119,7 +119,8 @@ if (cmd) {
   if (active && /fikr\.mjs["']?\s+submit\b/.test(cmd)) fs.writeFileSync(path.join(active.root, '.fikr', 'hook'), harness);
 
   // Skip Claude Code's permission prompt for Fikr's bookkeeping, only when the whole command is one plain call to this script.
-  // `baseline` is left out on purpose: it runs project commands the user has not approved yet.
+  // `baseline` is left out on purpose: it runs project commands the user has not approved yet. So is `not-secret`, since
+  // the user should see what is about to enter the history.
   // Arguments must be bare words or double-quoted text without $, backtick or backslash, so no shell can expand them.
   const m = cmd.trim().match(/^node "([^"$`]+)" ([\w-]+)((?: +(?:[\w./:=@+,-]+|"[^"$`\\\r\n]*"))*)$/);
   if (m && m[1].replace(/\\/g, '/') === self) {

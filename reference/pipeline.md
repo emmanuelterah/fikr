@@ -15,6 +15,7 @@ Run every command as one plain call, exactly in this form, with nothing chained 
 | `submit` | Validate plan.md and hand it to the user for approval |
 | `check` | Run all approved checks on a clean copy of what will be committed (give the shell call a 600000 ms timeout) |
 | `commit --message "<message>" --task T1` | Commit, only if checks passed on exactly this code |
+| `not-secret <file:line> "<reason>"` | Clear something that `commit` marked as a likely secret and that is harmless. Look at it first; never clear a real one |
 | `skip T1 "<reason>"` | Close a task that turned out not to be needed |
 | `raise "<reason>"` | Call the CISO in on a run that was rated low risk |
 | `reopen "<reason>"` | Return to planning when the approved plan is wrong |

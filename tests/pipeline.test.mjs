@@ -8,6 +8,8 @@ import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { findings } from '../scripts/lib.mjs';
+import { exposure, readChange } from '../scripts/risk.mjs';
+import { hint, scanLine, scanPath } from '../scripts/secrets.mjs';
 
 const scripts = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scripts');
 const FIKR = path.join(scripts, 'fikr.mjs');
@@ -814,4 +816,146 @@ test('hook: only the reviewer and the CISO write their reports, and both can', (
   }
   assert.equal(p.edit('a.txt', { agent_type: 'fikr:reviewer' }), 'deny');
   assert.equal(p.edit(`${p.run}/notes.md`), 'none');
+});
+
+/** The reasons for one new file, judged the way a commit is. */
+function reasons(file, text) {
+  const head = `diff --git a/${file} b/${file}\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,9 @@\n`;
+  const { files, lines } = readChange((a) => (a.includes('--name-only') ? `${file}\0` : a.includes('-w') ? '' : head + text.split('\n').map((l) => `+${l}`).join('\n')), 'a', 'b');
+  return exposure(files, lines).join('; ');
+}
+
+test('the CISO is called for risky code in every common stack', () => {
+  for (const [what, file, text] of [
+    ['a database', 'src/a.ts', 'await prisma.order.delete({ where: { id } })'], ['a database', 'src/a.ts', 'const { data } = supabase.from("orders").select()'], ['a database', 'shop/a.py', 'Order.objects.get(pk=pk)'],
+    ['a database', 'app/a.rb', 'order = Order.find_by(id: id)'], ['a database', 'a.go', 'row := db.QueryRow(q, id)'], ['a database', 'src/main/java/A.java', 'orderRepository.deleteById(id);'], ['a database', 'A.cs', 'await _context.Orders.FindAsync(id);'], ['a database', 'a.php', "<?php\nDB::table('orders')->delete();"],
+    ['user input', 'src/A.tsx', 'const { id } = useParams()'], ['user input', 'h.go', 'id := r.FormValue("id")'], ['user input', 'app/a.rb', 'name = params[:name]'], ['user input', 'src/main/java/A.java', 'Order get(@PathVariable Long id) {'],
+    ['an entry point', 'app/main.py', '@app.get("/orders/{id}")'], ['an entry point', 'src/server.js', 'app.delete("/orders/:id", remove)'], ['an entry point', 'src/a.ts', "'use server'"], ['an entry point', 'main.go', 'mux.HandleFunc("/admin", h)'],
+    ['running code or commands', 'run.go', 'exec.Command("sh", "-c", s)'], ['running code or commands', 'a.php', '<?php\nshell_exec($c);'], ['running code or commands', 'lib/a.rb', 'system("convert #{name}")'], ['running code or commands', 'src/a.rs', 'Command::new("sh")'],
+    ['raw HTML', 'src/A.svelte', '{@html body}'], ['raw HTML', 'views/a.ejs', '<p><%- bio %></p>'], ['raw HTML', 'public/logo.svg', '<script>x</script>'], ['where a link', 'src/a.ts', 'redirect(next)'], ['where a link', 'src/A.tsx', '<a href={user.site}>x</a>'],
+    ['an AI model', 'src/a.ts', 'client.messages.create({ system })'], ['must not be guessed', 'src/a.ts', 'const code = Math.floor(Math.random() * 1e6)'], ['a safeguard', 'src/a.ts', 'const BLOCKED_HOSTS = ["localhost"]'], ['a safeguard', 'src/a.ts', 'const BLOCKED_HOSTNAMES = []'], ['a safeguard', 'src/a.ts', 'return sanitizeHtml(bio)'],
+    ['cannot judge', 'firestore.rules', 'allow read;'], ['cannot judge', 'vercel.json', '{}'], ['cannot judge', 'Makefile', 'x:'], ['cannot judge', 'ios/A.swift', 'let a = 1'], ['AI model', 'prompts/support.md', 'Be kind.'],
+    ['running code', 'src/spec/loader.ts', 'eval(code)'], ['running code', 'packages/test/index.js', 'eval(code)'],
+  ]) assert.ok(reasons(file, text).includes(what), `${file}: ${text} -> ${reasons(file, text)}`);
+});
+
+test('the CISO is not called for wording, styling, tests and plain logic', () => {
+  for (const [file, text] of [
+    ['src/A.tsx', '<h1>Your session has ended. Sign in to pay.</h1>'], ['src/A.tsx', '<div role="tablist" className="mt-4">'], ['src/a.ts', 'export const title = "Password and email settings";'], ['src/a.ts', '// the password is never stored in the database'],
+    ['src/a.ts', 'return items.filter((i) => i.active).map((i) => i.name)'], ['src/A.tsx', 'const [open, setOpen] = useState(false)'], ['app/a.py', 'def a():\n    """Select the best price from the list."""\n    return price * count'], ['calc.go', 'return a*b + c'],
+    ['src/AuthorCard.tsx', '<h2>{name}</h2>'], ['src/locales/en.json', '"login": "Sign in"'], ['docs/openapi.json', '{}'], ['docs/oauth.mdx', 'Send your token.\n```js\nfetch("/login", { password })\n```'], ['public/about.html', '<p>We answer every email.</p>'],
+    ['src/icons/lock.svg', '<path d="M0 0h24v24H0z"/>'], ['app/views/a.html.erb', '<p>Welcome back</p>'], ['tests/test_pay.py', 'client.post("/pay")'], ['store_test.go', 'db.Exec(q)'], ['src/a.css', '.password { color: red }'],
+  ]) assert.equal(reasons(file, text), '', `${file}: ${text}`);
+});
+
+test('low risk: comments and indentation do not count, but removing a check does', () => {
+  const files = { 'src/api/pay.js': '/** Pays. */\nexport const pay = (a) => a;\n', 'app/job.py': '"""Job."""\nif is_admin:\n    a = 1\n    wipe = 2\n' };
+  const p = project();
+  for (const [f, t] of Object.entries(files)) p.write(f, t);
+  p.git('add', '-A'); p.git('commit', '-q', '-m', 'more');
+  p.git('config', 'diff.noprefix', 'true');
+  p.begin(1, LOW);
+  const commit = (task) => { p.ok('check'); return p.ok('commit', '--message', 'm', ...task); };
+  p.write('src/api/pay.js', '/** Pays an order. */\n  export const pay = (a) => a;\n');
+  assert.match(commit(['--task', 'T1']), /CISO is not needed/);
+  p.write('app/job.py', '"""Job."""\na = 1\nwipe = 2\n');
+  assert.match(commit([]), /CISO is needed because the finished code touches identity, access or secrets \(app\/job\.py\)/);
+});
+
+test('a very long line is read quickly', () => {
+  const start = Date.now();
+  for (const text of ['{', '{{', '{%', 'select a.b, ', 'SELECT ', 'Math.random( ', 'key = ', '<a ', 'privateHost', 'a', 'eyJ.', '-----BEGIN ']) {
+    for (const length of [49000, 1e6]) {
+      const line = text.repeat(Math.ceil(length / text.length)).slice(0, length);
+      exposure(['a.ts', 'b.html'], ['a.ts', 'b.html'].map((file) => ({ file, text: line })));
+      scanLine('a.env', line);
+    }
+  }
+  assert.ok(Date.now() - start < 10000, `${Date.now() - start} ms`);
+  assert.match(exposure(['a.js'], [{ file: 'a.js', text: 'a'.repeat(60000) }]).join(), /too long to judge/);
+  assert.match(exposure(['a.ts'], [{ file: 'a.ts', text: `${'x'.repeat(9000)} eval(` }]).join(), /running code/);
+});
+
+/** Made-up characters, the same ones every time. Fake keys are put together here, so that this file holds none. */
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+let seed = 7;
+const junk = (n, from = LETTERS) => Array.from({ length: n }, () => { seed = (seed * 48271) % 2147483647; return from[seed % from.length]; }).join('');
+const HEX = '0123456789abcdef';
+const token = (claims) => ['{"alg":"HS256"}', JSON.stringify(claims)].map((x) => Buffer.from(x).toString('base64url')).join('.') + `.${junk(43)}`;
+
+test('secrets: formats that can only be a key are found anywhere', () => {
+  for (const [what, value] of [
+    ['GitHub', `ghp_${junk(36)}`], ['GitHub', `github_pat_${junk(22)}_${junk(59)}`], ['GitLab', `glpat-${junk(20)}`], ['OpenAI', `sk-proj-${junk(80)}`], ['OpenAI', `sk-${junk(20)}T3BlbkFJ${junk(20)}`], ['Anthropic', `sk-ant-api03-${junk(90)}`], ['Groq', `gsk_${junk(52)}`],
+    ['AWS access', `AKIA${junk(16, 'ABCDEFGHIJ234567')}`], ['AWS secret', `aws_secret_access_key=${junk(40)}`], ['Azure storage', `AccountKey=${junk(86)}==`], ['Google client', `GOCSPX-${junk(28)}`], ['Stripe', `sk_live_${junk(24)}`], ['Stripe', `rk_live_${junk(24)}`], ['webhook', `whsec_${junk(32)}`],
+    ['Slack token', `xoxb-${junk(12, '123456789')}-${junk(24)}`], ['Slack webhook', `https://hooks.slack.com/services/T${junk(8, 'ABCDEF123')}/B${junk(8, 'ABCDEF123')}/${junk(24)}`], ['Telegram', `${junk(10, '123456789')}:AA${junk(33)}`], ['SendGrid', `SG.${junk(22)}.${junk(43)}`],
+    ['npm', `npm_${junk(36)}`], ['registry', `//registry.npmjs.org/:_authToken=${junk(36, HEX)}`], ['Docker', `dckr_pat_${junk(27)}`], ['Supabase secret', `sb_secret_${junk(31)}`], ['Supabase service', token({ role: 'service_role' })], ['Neon', `npg_${junk(12)}`], ['Flutterwave', `FLWSECK-${junk(32, HEX)}-X`], ['Shopify', `shpat_${junk(32, HEX)}`],
+  ]) {
+    const [hit] = scanLine('README.md', `Use ${value} here`);
+    assert.ok(hit?.sure && hit.what.includes(what), `${what}: ${JSON.stringify(hit)}`);
+    assert.ok(!hint(hit).includes(hit.value) && hint(hit).length < 50);
+    assert.equal(scanLine('tests/a.test.js', value)[0]?.sure, false, `${what} in a test`);
+  }
+  const key = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+  assert.equal(scanLine('k.txt', key, junk(64))[0].what, 'a private key');
+  assert.equal(scanLine('k.txt', `K="${key}\\n${junk(64)}"`)[0].what, 'a private key');
+  assert.deepEqual(scanLine('docs/a.md', `Paste it from ${key} on`), []);
+});
+
+test('secrets: values that need judgement are only likely, and names, references and examples are left alone', () => {
+  for (const [file, text] of [
+    ['src/a.ts', `const password = "${junk(3)}!${junk(9)}4"`], ['app/a.py', `API_KEY = "${junk(31)}7"`], ['config/a.yml', `  jwt_secret: ${junk(32, HEX)}`], ['.env.example', `MPESA_CONSUMER_SECRET=${junk(31)}5`], ['wp.php', `define('DB_PASSWORD', '${junk(15)}8');`],
+    ['src/a.ts', `const u = "postgres://app:${junk(14)}@db.acme.io/x"`], ['a.json', `  "clientSecret": "${junk(39)}2",`], ['src/a.ts', `const a = "Bearer ${junk(39)}3"`], ['src/a.ts', `const k = "sk_test_${junk(30)}"`], ['src/a.ts', `const k = "AIza${junk(35)}"`],
+  ]) { const [hit] = scanLine(file, text); assert.ok(hit && !hit.sure, `${file}: ${text} -> ${JSON.stringify(hit)}`); }
+  for (const [file, text] of [
+    ['src/a.ts', 'const password = req.body.password;'], ['src/a.ts', 'const key = process.env.OPENAI_API_KEY;'], ['.env.example', 'API_KEY=your-api-key-here'], ['.env.example', 'DATABASE_URL=postgres://user:password@localhost:5432/app'], ['a.yml', '  POSTGRES_PASSWORD: ${DB_PASSWORD}'], ['a.yml', '  token: ${{ secrets.GITHUB_TOKEN }}'],
+    ['README.md', `GITHUB_TOKEN=ghp_${'x'.repeat(36)}`], ['README.md', 'AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE'], ['src/a.ts', 'const STORAGE_KEY = "app.auth.session.v2";'], ['src/a.ts', 'const showKey = "showNewOrganizationModal";'], ['src/en.json', '"password": "Use at least 8 characters",'],
+    ['package-lock.json', `"integrity": "sha512-${junk(80)}"`], ['src/a.ts', `const anon = "${token({ role: 'anon' })}"`], ['src/a.ts', `const pub = "pk_live_${junk(30)}"`], ['tests/a.test.js', 'const password = "Tr0ub4dor&3x!"'], ['src/ja.json', '"key": "\u6709\u52b9\u306aEd25519\u307e\u305f\u306fCurve25519\u30ad\u30fc"'],
+  ]) assert.deepEqual(scanLine(file, text), [], `${file}: ${text}`);
+  for (const f of ['prod.env', '.env.local', 'id_ecdsa', 'terraform.tfstate', 'my-service_account.json', 'app.p8', '.netrc']) assert.equal(scanPath(f)?.sure, true, f);
+  for (const f of ['.env.test', 'dev.sqlite', 'dump.sql', 'secrets.json', 'ca.pem', 'prod.tfvars']) assert.equal(scanPath(f)?.sure, false, f);
+  for (const f of ['.env.example', 'secrets.example.json', 'db/schema.sql', 'src/env.ts', 'src/secrets.ts', 'id_rsa.pub', 'src/keyboard.ts']) assert.equal(scanPath(f), null, f);
+});
+
+test('a commit with a secret is refused without repeating it, and only a likely one can be cleared', () => {
+  const p = project();
+  p.write('.env', 'A=1\n');
+  p.git('add', '-A'); p.git('commit', '-q', '-m', 'an env file from before');
+  p.begin();
+  const live = `sk_live_${junk(24)}`;
+  const maybe = `${junk(20)}9${junk(11)}`;
+  const try_ = () => { p.ok('check'); return p.fikr('commit', '--message', 'm', '--task', 'T1').out; };
+  p.write('src/pay.js', `const a = 1;\nconst b = 2;\nconst apiKey = "${maybe}";\nconst c = "${live}";\n`);
+  const said = try_();
+  assert.match(said, /src\/pay\.js:3: a key or token \(32 characters\) {2}\[likely\]\n {2}src\/pay\.js:4: a Stripe or Paystack live key \(starts with sk_l, 32 characters\)\n/);
+  assert.ok(!said.includes(maybe) && !said.includes(live));
+  assert.equal(p.git('diff', '--cached', '--name-only'), '');
+  p.no(/can be nothing else/, 'not-secret', 'src/pay.js:4', 'only an example value');
+  p.no(/usage: not-secret/, 'not-secret', 'src/pay.js:3', 'fine');
+  p.no(/was not refused for/, 'not-secret', 'src/pay.js:9', 'only an example value');
+  p.ok('not-secret', 'src/pay.js:3', 'the public id of the demo shop');
+  assert.ok(!p.read(path.join(p.run, 'state.json')).includes(maybe));
+
+  // Cleared is the value, not the line: it may move, another value may not take its place.
+  p.write('src/pay.js', `const apiKey = "${junk(20)}9${junk(11)}";\n`);
+  assert.match(try_(), /src\/pay\.js:1: a key or token/);
+  p.write('src/pay.js', `const apiKey = "${maybe}";\n`);
+  p.write('.env', 'A=1\nB=2\n'); // it was in the history already, and nothing secret was added
+  assert.match(try_(), /^Committed/);
+  assert.match(p.ok('status'), /were cleared, for the reviewer to judge:\n {2}src\/pay\.js:3: a key or token\. Reason: the public id of the demo shop/);
+  p.ok('review', 'pass', 'ok'); p.ok('security', 'pass', 'ok');
+  assert.match(p.ok('finish'), /## Looked like secrets, and were cleared\nCheck these yourself before you push\.\n- src\/pay\.js:3/);
+  assert.equal(p.bash(`${me} not-secret src/a.js:3 "the public id of the demo shop"`), 'none'); // the user is asked
+});
+
+const hasGitleaks = spawnSync('gitleaks', ['git', '--help']).status === 0;
+test('gitleaks adds what it finds when it is installed', { skip: !hasGitleaks && 'needs gitleaks 8.19 or later' }, () => {
+  const p = project();
+  p.write('.gitleaks.toml', '[[rules]]\nid = "house-key"\nregex = \'\'\'acme-[0-9]{12}\'\'\'\n');
+  p.git('add', '-A'); p.git('commit', '-q', '-m', 'rules');
+  p.begin();
+  p.write('a.txt', 'one\nacme-483920174652\n');
+  p.ok('check');
+  p.no(/a\.txt:2: house-key, says gitleaks \(17 characters\) {2}\[likely\]/, 'commit', '--message', 'm', '--task', 'T1');
+  p.ok('not-secret', 'a.txt:2', 'an order number, not a key');
+  p.ok('commit', '--message', 'm', '--task', 'T1');
 });

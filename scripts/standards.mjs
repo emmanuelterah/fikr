@@ -6,9 +6,11 @@ import { read } from './lexer.mjs';
 const TESTS = /(^|\/)(tests?|__tests__|spec|specs|e2e)\/|[._-](test|spec)\.[^/]+$|(^|\/)(test_[^/]+|conftest)\.py$/i;
 const SKIP = /(^|\/)(fixtures|migrations|vendor|node_modules|generated|dist|build)\/|[._-](stories|min|gen|generated|g|pb)\.[^/]+$|\.d\.ts$|\.config\.[a-z]+$/i;
 const LANG = { py: 'py', js: 'js', jsx: 'js', mjs: 'js', cjs: 'js', ts: 'js', tsx: 'js', mts: 'js', cts: 'js', vue: 'js', svelte: 'js', go: 'go', java: 'java', kt: 'kt', kts: 'kt', cs: 'cs', php: 'php', rb: 'rb', dart: 'dart', rs: 'rs' };
-export const language = (file) => (SKIP.test(file) ? null : LANG[file.match(/\.([a-z]+)$/i)?.[1].toLowerCase()] || null);
+/** The language of any source file, tests and generated code included. */
+export const langOf = (file) => LANG[file.match(/\.([a-z]+)$/i)?.[1].toLowerCase()] || null;
+export const language = (file) => (SKIP.test(file) ? null : langOf(file));
 /** Any source file, tests included. Used to decide whether a project should have a linter. */
-export const isSource = (file) => Boolean(LANG[file.match(/\.([a-z]+)$/i)?.[1].toLowerCase()]);
+export const isSource = (file) => Boolean(langOf(file));
 
 const CATCH_ALL = 'catches everything. Name the errors you can handle here';
 const GENERAL = 'throws the general error type. Give this failure its own type';

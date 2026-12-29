@@ -21,7 +21,7 @@ Work through these:
    - Does each unit have one job? Are rules, storage, outside services and input or output apart, with dependencies pointing inwards? Is any rule written twice?
    - For each write: what if the second step fails, and what if two requests arrive together? Try it where you can.
    - Follow three failures from where they start to what the user sees. Would the log alone tell you what went wrong, for which record? Is the cause kept? Does anything secret leak?
-   - Are the docstrings true, short and useful, and only about the code as it is now? Is each `standards-ok` reason honest?
+   - Are the docstrings true, short and useful, and only about the code as it is now? Is each `standards-ok` reason honest, and is everything that `status` lists as a cleared secret really harmless?
    - Is anything over-built: a layer, interface or option nobody needs?
 6. **Verified rules**, if `status` shows a locked Lean spec. Does the code reach its answers by applying the rules, rather than by recognising test inputs? Does the real application call the covered functions, or does it have a second copy of the rules? Is every value checked again where it enters from storage or the network? Judge each missed mistake that `status` lists: harmless, or a gap in the tests.
 7. **Side effects.** Callers of anything whose behaviour changed. Changes the plan does not cover.

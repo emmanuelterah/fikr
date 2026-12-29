@@ -6,7 +6,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { REPORTS, findActive, findings, nextStep } from './lib.mjs';
-import { exposure } from './risk.mjs';
+import { exposure, readChange } from './risk.mjs';
+import { hint, scanLine, scanPath } from './secrets.mjs';
 import { cleanCopy } from './copy.mjs';
 import * as oracle from './oracle.mjs';
 import { isSource, judge, language } from './standards.mjs';
@@ -282,17 +283,7 @@ function cisoReasons(run) {
   const why = [];
   if (state.raised) why.push(`raised during the run: ${state.raised}`);
   if (state.security && !state.security.pass) why.push('the last security test failed');
-  const diff = ['diff', '--no-renames', '--no-ext-diff', '--no-color'];
-  const files = list(git([...diff, '--name-only', '-z', state.base, 'HEAD'], { cwd: root }));
-  const lines = [];
-  let file = '';
-  let inHunk = false;
-  for (const line of git(['-c', 'core.quotePath=false', ...diff, '-U0', state.base, 'HEAD'], { cwd: root }).out.split('\n')) {
-    if (line.startsWith('diff --git ')) inHunk = false;
-    else if (line.startsWith('@@')) inHunk = true;
-    else if (!inHunk && /^(---|\+\+\+) "?[ab]\//.test(line)) file = line.replace(/^.{4}"?[ab]\//, '').replace(/"?\t?$/, '');
-    else if (inHunk && /^[+-]/.test(line)) lines.push({ file, text: line.slice(1) });
-  }
+  const { files, lines } = readChange((args) => git(args, { cwd: root }).out, state.base, 'HEAD');
   const locked = (f) => state.oracle && (state.oracle.files[f] || f === oracle.LOCK);
   const touched = exposure(files.filter((f) => !locked(f)), lines.filter((l) => !locked(l.file)));
   if (touched.length) why.push(`the finished code touches ${touched.slice(0, 6).join(', ')}`);
@@ -300,13 +291,44 @@ function cisoReasons(run) {
 }
 
 // --- commit safety -------------------------------------------------------
-const BAD_PATH = [
-  [/(^|\/)\.env(\.(?!example$|sample$|template$|dist$)[^/]*)?$/i, 'environment file'],
-  [/\.(pem|key|p12|pfx|keystore|jks)$/i, 'key file'],
-  [/(^|\/)(id_rsa|id_ed25519|credentials\.json|service-account.*\.json)$/i, 'credentials'],
-  [/(^|\/)(node_modules|\.venv|venv|__pycache__)\//, 'dependency or cache folder (add it to .gitignore)'],
-];
-const SECRET = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{36,}|\bsk-ant-[\w-]{20,}|\bsk_live_[0-9A-Za-z]{16,}|\bxox[abp]-[\w-]{20,}|\bAIza[\w-]{35}/;
+/** What the staged change adds that must not be in a commit: {file, line, what, sure, hint, id}. */
+function leaks(root) {
+  const id = (file, value) => sha(`${file}\0${value}`);
+  const diff = ['diff', '--cached', '--no-renames', '--no-color', '--no-ext-diff'];
+  const found = list(git([...diff, '--name-only', '--diff-filter=A', '-z'], { cwd: root }))
+    .flatMap((file) => { const hit = scanPath(file); return hit ? [{ file, ...hit, id: id(file, '') }] : []; });
+  let file = '';
+  let line = 0;
+  const rows = git(['-c', 'core.quotePath=false', ...diff, '-U0', '--src-prefix=a/', '--dst-prefix=b/'], { cwd: root }).out.split('\n');
+  for (let i = 0, inHunk = false; i < rows.length; i++) {
+    const row = rows[i];
+    const hunk = row.match(/^@@ -\S+ \+(\d+)/);
+    if (row.startsWith('diff --git ')) inHunk = false;
+    else if (hunk) { inHunk = true; line = Number(hunk[1]) - 1; }
+    else if (!inHunk && row.startsWith('+++ ')) file = row.replace(/^\+\+\+ "?b\//, '').replace(/"?\t?$/, '');
+    else if (inHunk && row[0] === '+') {
+      line++;
+      const next = rows[i + 1]?.[0] === '+' ? rows[i + 1].slice(1) : '';
+      for (const hit of scanLine(file, row.slice(1), next)) found.push({ file, line, what: hit.what, sure: hit.sure, hint: hint(hit), id: id(file, hit.value) });
+    }
+  }
+  return [...found, ...gitleaks(root, found, id)];
+}
+
+/** Adds what gitleaks finds, for those who have it. It knows more formats, and the project's own rules for it apply. */
+function gitleaks(root, found, id) {
+  const r = spawnSync('gitleaks', ['git', '--staged', '--no-banner', '--exit-code', '0', '--log-level', 'error', '--report-format', 'json', '--report-path', '-'], { cwd: root, encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 28 });
+  if (r.error?.code === 'ENOENT') return [];
+  try {
+    return (JSON.parse(r.stdout) || []).filter((g) => !found.some((f) => f.file === g.File && f.line === g.StartLine))
+      .map((g) => ({ file: g.File, line: g.StartLine, what: `${g.RuleID}, says gitleaks`, sure: false, hint: `${g.Secret.length} characters`, id: id(g.File, g.Secret) }));
+  } catch {
+    say('Note: gitleaks is installed but gave no usable answer, so only the checks of Fikr itself were made. It needs version 8.19 or later.');
+    return [];
+  }
+}
+const cleared = (state) => Object.values(state.cleared || {}).map((c) => `${c.place}: ${c.what}. Reason: ${c.reason}`);
+const place = (f) => (f.line ? `${f.file}:${f.line}` : f.file);
 
 function stageSafely(run) {
   const { root, state } = run;
@@ -315,21 +337,12 @@ function stageSafely(run) {
   for (let i = 0; i < mine.length; i += 100) {
     git(['reset', '-q', '--', ...mine.slice(i, i + 100)], { cwd: root, env: { GIT_LITERAL_PATHSPECS: '1' } });
   }
-  const files = list(git(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], { cwd: root }));
-  const problems = [];
-  for (const f of files) {
-    const hit = BAD_PATH.find(([re]) => re.test(f));
-    if (hit) problems.push(`${f}: ${hit[1]}`);
-  }
-  const added = git(['diff', '--cached', '-U0', '--no-color', '--no-ext-diff'], { cwd: root }).out.split('\n');
-  let file = '';
-  for (const line of added) {
-    if (line.startsWith('+++ ')) file = line.slice(6);
-    else if (line.startsWith('+') && SECRET.test(line)) problems.push(`${file}: looks like it contains a secret`);
-  }
-  if (problems.length) {
+  const open = leaks(root).filter((f) => !state.cleared?.[f.id]);
+  if (open.length) {
     git(['reset', '-q'], { cwd: root });
-    refuse(`nothing was committed. Fix these first:\n  ${[...new Set(problems)].slice(0, 20).join('\n  ')}`);
+    record(({ state: s }) => { s.leaks = open; });
+    const rows = open.slice(0, 20).map((f) => `${place(f)}: ${f.what}${f.hint ? ` (${f.hint})` : ''}${f.sure ? '' : '  [likely]'}`);
+    refuse(`nothing was committed, because this would put secrets in the history:\n  ${rows.join('\n  ')}${open.length > 20 ? `\n  and ${open.length - 20} more` : ''}\nMove each value to an environment variable or a file that git ignores, and leave only its name. If a real one was ever pushed or shared, tell the user at once to replace it.${open.some((f) => !f.sure) ? '\nOne marked [likely] may be harmless, such as made-up test data. Then run: not-secret <file:line> "<why it is harmless>". The user sees each reason.' : ''}`);
   }
   if (git(['write-tree'], { cwd: root }).out !== state.check.tree) {
     git(['reset', '-q'], { cwd: root });
@@ -712,6 +725,22 @@ const commands = {
     say(`${id} skipped.`, `Next: ${nextStep(run.state)}`);
   },
 
+  /** Clears a likely secret that the last commit was refused for. A format that can only be a key stays refused. */
+  'not-secret'([where, ...why]) {
+    const reason = why.join(' ').trim();
+    if (!where || reason.length < 10) refuse('usage: not-secret <file:line> "<why it is harmless>". The user will see the reason.');
+    const found = [];
+    record(({ state }) => {
+      found.push(...(state.leaks || []).filter((f) => place(f) === where.replace(/\\/g, '/').replace(/^\.\//, '')));
+      if (!found.length) refuse(`the last commit was not refused for ${where}. Give the place as the refusal names it.`);
+      const sure = found.find((f) => f.sure);
+      if (sure) refuse(`${where} holds ${sure.what}, and that format can be nothing else. Take it out.`);
+      state.cleared = { ...state.cleared, ...Object.fromEntries(found.map((f) => [f.id, { place: place(f), what: f.what, reason }])) };
+      state.leaks = state.leaks.filter((f) => !found.includes(f));
+    });
+    say(`Cleared ${where}: ${found.map((f) => f.what).join(', ')}. The final report shows it with your reason.`);
+  },
+
   review: (args) => verdict('review', 'review', args),
   security: (args) => verdict('security', 'security test', args),
 
@@ -801,6 +830,7 @@ const commands = {
         : `- Security test: not run. The approved plan rated this low risk (${state.risk.reason}), and the script found nothing sensitive in the finished code.`,
       `- Details, with the notes that did not block: ${Object.values(REPORTS).filter((f) => fs.existsSync(path.join(runDir, f))).join(', ')}, in the run folder`,
       ...(state.allowed?.length ? ['', '## Exceptions to the code standards', ...state.allowed.map((a) => `- ${a}`)] : []),
+      ...(cleared(state).length ? ['', '## Looked like secrets, and were cleared', 'Check these yourself before you push.', ...cleared(state).map((c) => `- ${c}`)] : []),
       ...(left.length ? ['', `Changed but not committed, because they were untracked before the run: ${left.join(', ')}`] : []),
       ...(state.reopened ? ['', `The plan was reopened once or more. Last reason: ${state.reopened}`] : []), '',
     ].join('\n');
@@ -842,6 +872,7 @@ const commands = {
       };
       if (state.oracle) say(`Locked Lean spec for ${state.oracle.covers.join(', ')}. Planted mistakes on current code: ${state.mistakes?.tree === tree ? `${state.mistakes.caught} of ${state.mistakes.tried} caught${state.mistakes.missed.map((m) => `\n  missed: ${m}`).join('')}` : needsMistakes(run) ? 'not run' : 'not needed'}`);
       if (state.allowed?.length) say('Exceptions to the code standards, for the reviewer to judge:', ...state.allowed.map((a) => `  ${a}`));
+      if (cleared(state).length) say('Looked like secrets and were cleared, for the reviewer to judge:', ...cleared(state).map((c) => `  ${c}`));
       say(`Checks on current code: ${word(state.check)}`, `Review of current code: ${word(state.review)}`, `CISO: ${cisoReasons(run).join('; ') || 'not needed so far'}`, `Security test of current code: ${word(state.security)}`);
       for (const [key, name] of Object.entries(REPORTS)) {
         const last = state[key];
