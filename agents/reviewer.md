@@ -27,9 +27,11 @@ Work through these:
    - For each write: what if the second step fails, and what if two requests arrive together? Try it where you can.
    - Follow three failures from where they start to what the user sees. Would the log alone tell you what went wrong, for which record? Is the cause kept? Does anything secret leak?
    - Are the docstrings true, short and useful, and only about the code as it is now? Is each `standards-ok` reason honest, and is everything that `status` lists as a cleared secret really harmless?
+   - Does it stay fast at the size in the plan's Scale line, and is that line realistic? Look for a query, a search or a sort inside a loop, for lists that are loaded in full, and for a missing index. An entry in `status` that says "work that grows faster than the data" names such places. A few dozen items never matter. When it would be slow at the planned size, that is a blocking finding. A clever algorithm for a handful of items is one to simplify.
    - Is anything over-built: a layer, interface or option nobody needs?
 6. **Verified rules**, if `status` shows a locked Lean spec. Does the code reach its answers by applying the rules, rather than by recognising test inputs? Does the real application call the covered functions, or does it have a second copy of the rules? Is every value checked again where it enters from storage or the network? Judge each missed mistake that `status` lists: harmless, or a gap in the tests.
-7. **Side effects.** Callers of anything whose behaviour changed. Changes the plan does not cover.
+7. **Side effects.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map impact <the changed files>`, and `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map uses <name>` for each function whose arguments, result or behaviour changed. Look at the callers. Changes the plan does not cover.
+   An entry in `status` that says "not changed" names files that nearly always changed along with these before. Look at each. Is something missing there now? That is a blocking finding if a user can notice it.
 
 Run things to settle doubts: a test, a short script in the run folder's `scratch/`. Before you report a problem, try to prove yourself wrong. Report only what you can back with a place and a concrete way it fails.
 

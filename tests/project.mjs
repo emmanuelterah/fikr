@@ -60,7 +60,7 @@ export function project({ git = true, commit = true, pkg = true, home } = {}) {
     },
     plan(n = 1, risk = 'Risk: high, for the test', lint = 'Lint: none, test project') {
       const tasks = Array.from({ length: n }, (_, i) => `### T${i + 1}: Task ${i + 1}\nFiles: ${p.files || TOUCHED}\nDone when: it works\n`).join('\n');
-      p.write(path.join(p.run, 'plan.md'), `# X\n## Goal\ng\n## Approach\na\n## Research\n${p.research || 'None needed: a test'}\n## Security\n${risk}\n## Tasks\n${tasks}\n## Verification\n${lint}\n`);
+      p.write(path.join(p.run, 'plan.md'), `# X\n## Goal\ng\n## Approach\na\nScale: ${p.scale || 'does not matter, a test'}\n## Research\n${p.research || 'None needed: a test'}\n## Security\n${risk}\n## Tasks\n${tasks}\n## Verification\n${lint}\n`);
     },
     begin(n, risk) { p.ok('start', 'feature', 'demo thing', '--session', 's1'); p.plan(n, risk); p.ok('submit'); p.ok('approve', '--session', 's1'); },
   };

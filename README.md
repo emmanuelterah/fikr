@@ -46,6 +46,7 @@ The installer writes only to your home folder, keeps any hooks you already have,
 | `/fikr:verified the wallet transfer rules` | Build important logic against rules you approve and a machine checks |
 | `/fikr:new a habit tracker for students` | Go from an idea to a tested first version |
 | `/fikr:research which payment provider fits a shop in Kenya` | Get the best known answer, with proof. Changes nothing, and needs no plan |
+| `/fikr:map` or `/fikr:map where are refunds handled` | See how the codebase is laid out, or ask where something is and what depends on it. Changes nothing |
 | `/fikr:approve` | Approve the plan and start the build |
 | `/fikr:status` | See where the run stands |
 | `/fikr:keep` | Say that a change made to the project during planning is yours |
@@ -70,6 +71,50 @@ You can keep working while Fikr plans. If you change a file, it asks whose chang
 6. **Finish.** You get a report and a branch named `fikr/<name>`. You merge and push.
 
 It stops and asks you after six failed checks in a row, three failed reviews or security tests, or when it needs something irreversible.
+
+## The map of the codebase
+
+Agents that only search for text open many files, miss what the text does not show, and sometimes change the wrong file. So a script keeps a map of the project, and agents ask it questions:
+
+| Question | Answer |
+| :- | :- |
+| `map` | The main folders, where the program starts, and the files that most others depend on |
+| `map find "refund an order"` | The likeliest files with line numbers and tests, and earlier commits about the same thing |
+| `map file src/refund.ts` | What is in it by line, who uses it, its tests, what usually changes with it, and files with the same name |
+| `map uses refundOrder` | Where a name is declared, and every line of code that uses it |
+| `map impact src/refund.ts` | Everything a change to it reaches |
+
+**You do not have to start it.** During a run the agents use it on their own. When a plan is submitted, the script compares it with the map and asks about:
+
+- a file that a tool writes, where the change would be lost
+- a file with a double elsewhere that more of the project uses
+- a file that nearly always changed together with one in the plan, and is not in it
+- a file that much of the project depends on
+
+The builder and the reviewer get the part of the map that the plan is about. During the build, the hook refuses changes by hand to a file that says "do not edit", unless the plan names it. Once a project has a map, agents outside a run are told of it too, in one line at the start of a session. Delete `.fikr/map` to stop that.
+
+**It is never out of date.** Each question first asks git what changed, and reads only those files again. It knows Python, JavaScript, TypeScript, Go, Java, Kotlin, C#, PHP, Ruby, Dart and Rust well, and others roughly. Private files such as `.env` are on it by name only, and git ignores the map itself.
+
+**How it works, and why.** Each choice was measured on seven open-source projects:
+
+- The tables are sorted, and a question finds its row by binary search. That took about 9 ms on a project with 10,000 files, where reading the same data as JSON took about 330 ms. Every question is a new process, so that difference comes each time.
+- Files are ranked with BM25, the method behind most search engines, together with earlier commits that sound alike. Given only the title of a real commit, a file that this commit changed was among the first five in 64% of 1,035 cases. For a count of matching words, as plain text search gives, it was 43%. On two projects it had never been tried on: 63% against 34%.
+- Ranking files by how much others use them, which some tools do, made that no better, so it was left out.
+- Imports are followed to the file they mean. On four projects, 29,000 of them led to the same file as with the TypeScript compiler.
+
+There is no long description of the project for agents to read first, on purpose. In a [study of such files](https://arxiv.org/abs/2602.11988) they did not help agents find the right place sooner, and raised the cost by about 20%.
+
+What it cannot do: see links that are made while the program runs, such as a name in a text or a class that a framework loads. The answers of `find` are guesses from words. The first map of a large project takes a while: about 4 seconds for 2,700 files on the computer it was built on.
+
+## Size and speed
+
+Agents tend to write what works with ten rows. So every plan has a line that says how much there will be, and what the chosen algorithm or data structure costs then:
+
+    Scale: up to 50,000 orders. Joined through a Map, so one pass over them
+
+You see it before you approve. A choice that is new to the project is looked up first, see Research below. The standards tell agents which structure fits which task: a map to look up by key, binary search for data that is sorted, a heap for the largest few, and a plain loop when there are only a few dozen.
+
+After the build, a script points out added code that repeats work for every item: a search through a list, a query, a sort or a copy inside a loop. It cannot know whether that matters, so the reviewer has to say for each run whether it is fast enough at the size in the plan. It spoke up in about 2% of nearly 2,000 real commits.
 
 ## Research
 
@@ -193,6 +238,8 @@ A script and a hook enforce these, so they do not depend on the model rememberin
 - A commit holds only files that the approved plan names, that naturally come along with those, such as tests and lock files, or that have a reason in the report. In a new project, where nobody can name every file beforehand, only the often private kinds are stopped.
 - A commit holds exactly the code that was checked. If one of your own git hooks changes it, it must be checked again before the run can finish.
 - A plan says what its approach rests on. Research counts only when a script found every quote on its page, and, except at depth `quick`, when the skeptic judged every claim. Any change to it afterwards means that it must be checked again.
+- A plan says how much data it is made for. The reviewer has to answer for added code whose cost grows faster than the data, and for files that usually change along and were left alone.
+- During a build, a file that says that a tool writes it is not changed by hand, unless the plan names it.
 - Commits that would put a secret in the history are refused: more than 55 formats of keys and tokens, private keys, passwords in code, settings and addresses, new `.env` files, credential files, databases and `node_modules`. See below.
 
 ### Secrets
@@ -229,9 +276,11 @@ How much of this the hook can enforce depends on the tool:
 | Changed checks, weakened tests, changed records and files outside the plan are caught | Yes | Yes | Yes | Yes |
 | What cannot be undone | You are asked in Claude Code, refused in the others | Refused | Refused | By instruction |
 | Quotes are looked up, and a plan says what it rests on | Yes | Yes | Yes | Yes |
+| A plan is compared with the map, and says how much data it is made for | Yes | Yes | Yes | Yes |
+| Files that a tool writes are not changed by hand | Yes | Yes | Yes | By instruction |
 | The research agents have no files and no shell | Yes, but in Grok they can still read files | Yes | By instruction | By instruction |
 
-The first row and the ones about changed checks and quotes live in the script, so they hold wherever the commands run. When the hook is not running, for example because Codex has not been told to trust it, Fikr says so when it shows you the plan. In OpenCode the hook infers the calling agent from the latest message in that session; it stops mix-ups, but it is not an authenticated identity. Cursor does not reliably say which agent is calling, so its verdict restriction is only by instruction.
+The first row and the ones about changed checks, quotes and the map live in the script, so they hold wherever the commands run. When the hook is not running, for example because Codex has not been told to trust it, Fikr says so when it shows you the plan. In OpenCode the hook infers the calling agent from the latest message in that session; it stops mix-ups, but it is not an authenticated identity. Cursor does not reliably say which agent is calling, so its verdict restriction is only by instruction.
 
 If the hook cannot start at all, for example because Node.js is missing, Claude Code lets the command through. From version 2.1.295 on, `"onFailure": "block"` in `hooks/hooks.json` changes that. It is off, because it would then block every command in every project.
 
@@ -243,7 +292,7 @@ The quality of the plan, the code and the review still depends on the model. Rea
 
 ## Files it creates
 
-Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `notes.md`, `review.md`, `security.md`, `report.md` and the logs. Research is in `.fikr/research/`: `<name>.md`, and `<name>.checked.md` with every quote for you to read. Git ignores the folder. The only file outside your project is the key `.fikr-key` in your home folder. If a tool keeps Fikr from reading it, set `FIKR_KEY_DIR` to another folder outside the project.
+Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `notes.md`, `review.md`, `security.md`, `report.md` and the logs. Research is in `.fikr/research/`: `<name>.md`, and `<name>.checked.md` with every quote for you to read. The map is in `.fikr/map/`, and you can delete it at any time. Git ignores the folder. The only file outside your project is the key `.fikr-key` in your home folder. If a tool keeps Fikr from reading it, set `FIKR_KEY_DIR` to another folder outside the project.
 
 ## Change it to suit you
 
@@ -254,6 +303,9 @@ Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `no
 | How research is done | `reference/research.md`, `agents/researcher.md` and `agents/skeptic.md` |
 | How much each depth asks for, and how quotes are compared | `scripts/research.mjs` |
 | Another place to search, such as an MCP server | The `tools:` line of `agents/researcher.md`: add `mcp__<server>__*`. The hook does not watch such a tool |
+| How the map ranks files, and how it is stored | `scripts/map.mjs`, and `scripts/mapText.mjs` for the wording |
+| What the map reads in a language, and how it follows imports | `scripts/symbols.mjs` and `scripts/links.mjs` |
+| What counts as work that grows too fast | `scripts/cost.mjs` |
 | How an agent works, or its model | `agents/<agent>.md` |
 | What the CISO attacks, and what fails a run | `agents/ciso.md` |
 | The code standards | `reference/standards.md`, and `scripts/standards.mjs`, `scripts/comments.mjs` and `scripts/lexer.mjs` for the checked part |

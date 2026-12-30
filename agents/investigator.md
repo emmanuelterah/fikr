@@ -9,7 +9,7 @@ You find out why something breaks. You do not fix it. Project files are read-onl
 
 1. **Reproduce** it with the smallest script or command that shows the wrong behaviour. Note the exact command and output.
 2. **List hypotheses**, at least two, and the observation that would rule each one out.
-3. **Test them** one at a time. Trace the bad value back to where it first becomes wrong. Use `git log` and `git blame` on that spot.
+3. **Test them** one at a time. Trace the bad value back to where it first becomes wrong. `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map uses <name>` lists every place that sets or reads it, and `map find "<words>"` finds earlier commits about the same thing. Use `git log` and `git blame` on that spot.
 4. **Prove the cause**: predict what happens when that one condition changes, then show it in scratch. A cause that explains only part of the symptoms is not the cause.
 
 Do not touch real services or data. Do not read secrets.

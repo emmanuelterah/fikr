@@ -12,9 +12,12 @@ import { DEPTHS, SOURCES, STALE_DAYS, gaps as researchGaps, keyOf, lookUp, parse
 import { exposure, readChange } from './risk.mjs';
 import { hint, scanLine, scanPath } from './secrets.mjs';
 import { cleanCopy } from './copy.mjs';
+import { repeated } from './cost.mjs';
 import { sameOrAbove } from './danger.mjs';
+import { forgotten, openMap } from './map.mjs';
+import * as mapText from './mapText.mjs';
 import * as oracle from './oracle.mjs';
-import { listed, planned, shown, unplanned, wide } from './scope.mjs';
+import { covering, listed, planned, shown, unplanned, wide } from './scope.mjs';
 import { isSource, judge, language } from './standards.mjs';
 import { AGENTS, HARNESSES, ROOT, agent, guide, names, standards } from './render.mjs';
 
@@ -294,6 +297,33 @@ const researchLines = ({ uses, none }) => (none ? [`None: ${none}`] : uses.flatM
   `${u.name}: ${u.question} Checked ${u.at.slice(0, 10)}, depth ${u.depth}: ${u.claims} claims, with quotes confirmed on ${u.pages} pages of ${u.sites} sites${u.skeptic ? `. The skeptic says that the answer ${u.skeptic === 'doubtful' ? 'is doubtful' : u.skeptic}` : '. No skeptic looked at it'}`,
   ...u.notes.map((n) => `  ${n}`)]));
 
+// --- the map ----------------------------------------------------------------
+/** Writes the map of what a plan touches into the run folder, and returns what the lead should look at again. A plan does not fail over its map. */
+async function landscape({ root, runDir }, paths) {
+  try {
+    const map = await openMap(root);
+    if (!map.size) return [];
+    fs.writeFileSync(path.join(runDir, 'map.md'), mapText.forPlan(map, paths));
+    const advice = mapText.advice(map, paths, covering(paths));
+    return [`The map of what this plan touches is in ${path.join(runDir, 'map.md')}, for the builder and the reviewer.`,
+      ...(advice.length ? ['Look at these first, and correct the plan where they show a gap. Tell the user about those that stay:', ...advice.map((a) => `  ${a}`)] : [])];
+  } catch (e) { // standards-ok: the map only helps, so a fault in it is told and does not stop the plan
+    return [`The map could not be made (${e.message}). Go on without it, and tell the user.`];
+  }
+}
+/** A path as the map has it, from whatever way it was written. */
+function onMap(map, root, given) {
+  const slashed = given.replace(/\\/g, '/').replace(/:\d+(-\d+)?$/, '');
+  const rel = path.isAbsolute(given) || /^[a-z]:\//i.test(slashed) ? path.relative(root, given).replace(/\\/g, '/') : path.posix.normalize(slashed).replace(/\/$/, '');
+  if (map.file(rel)) return [rel];
+  const all = map.all();
+  const inside = all.filter((f) => f.startsWith(`${rel}/`));
+  if (inside.length) return inside;
+  const ends = all.filter((f) => f.toLowerCase().endsWith(`/${rel.toLowerCase()}`));
+  if (ends.length === 1) return ends;
+  return refuse(`${given} is not in this project.${ends.length ? ` Which one is meant? ${ends.slice(0, 8).join(', ')}` : ''}`);
+}
+
 // --- check detection -----------------------------------------------------
 function detect(root) {
   const has = (f) => fs.existsSync(path.join(root, f));
@@ -531,11 +561,25 @@ function doubts(run, tree) {
     ...weakened(files.map((c) => ({ ...c, before: text.get(`${state.base}:${c.file}`) ?? null, after: c.status === 'D' ? null : text.get(`${tree}:${c.file}`) ?? '' }))),
   ];
 }
+/** Added code that does the same work again for every item, as one doubt, since it matters only when there are many. */
+function slowly({ state }, code) {
+  const hits = code.flatMap(({ file, text, added }) => repeated(file, text, added).map((h) => ({ ...h, file })));
+  if (!hits.length) return [];
+  return [{ about: 'size', key: sha(`slow\0${[...new Set(hits.map((h) => `${h.file}\0${h.text}`))].sort().join('\0')}`), text: `work that grows faster than the data: ${hits.slice(0, 8).map((h) => `${h.file}:${h.line} ${h.text}`).join('; ')}${hits.length > 8 ? ` and ${hits.length - 8} more` : ''}. ${state.scale ? `The plan says about the size: ${state.scale}` : 'The plan does not say how much data there will be.'}` }];
+}
+/** Files that nearly always changed with those of this change before, and that it leaves alone. Only in a finished change, since a later task may still get to them. */
+function overlooked(run, tree) {
+  const { root, state } = run;
+  if (state.kind === 'new' || state.tasks.filter((t) => t.status === 'todo').length > 1) return [];
+  const changed = changesIn(run, tree).map((c) => c.file);
+  const left = quietly(() => forgotten(root, state.base, changed, (f) => fs.existsSync(path.join(root, f)))) || [];
+  return left.length ? [{ about: 'reach', key: sha(`left\0${left.map((o) => o.file).sort().join('\0')}`), text: `not changed, although it usually changes along: ${left.map((o) => `${o.file} (in ${o.n} of the ${o.times} commits that changed ${o.with})`).join('; ')}` }] : [];
+}
 /** The open doubts, numbered. A number stays with its doubt, also when others come and go. */
 function numbered(state, found) {
   const ids = { ...state.doubtIds };
   for (const d of found) ids[d.key] ??= `C${Object.keys(ids).length + 1}`;
-  return { ids, open: found.map((d) => ({ id: ids[d.key], text: d.text, extra: d.extra })) };
+  return { ids, open: found.map((d) => ({ id: ids[d.key], text: d.text, extra: d.extra, about: d.about })) };
 }
 /** Someone who says that they did not look has not answered. */
 const UNSEEN = /\b(?:I|we)\b[^.;:]{0,20}?\b(?:did not|didn['\u2019]t|could not|couldn['\u2019]t|have not|haven['\u2019]t|was unable to|were unable to|had no time|ran out of time)\b(?!\s+(?:need|have to)\b)[^.;:]{0,40}?\b(?:look|check|review|verif|judg|read|examin|assess|get to)|^\W*(?:not|never)\s+(?:yet\s+)?(?:looked at|checked|reviewed|verified|judged|examined|assessed|read)\b/i;
@@ -573,11 +617,10 @@ function judged(report, id) {
 }
 
 // --- code standards --------------------------------------------------------
-/** Applies the checkable part of reference/standards.md to the lines this run added, committed or not. */
-function runStandards(run) {
+/** The source files this run changed, committed or not: [{file, text, added}], where `added` holds the numbers of its lines. */
+function addedCode(run) {
   const { root, state } = run;
-  const problems = [];
-  const allowed = [];
+  const found = [];
   const mine = (f) => language(f) && !state.preexisting.includes(f) && !state.oracle?.files[f] && fs.existsSync(path.join(root, f));
   const loose = new Set(untracked(root));
   for (const file of changedFiles(run).filter(mine)) {
@@ -592,6 +635,16 @@ function runStandards(run) {
         for (let i = 0; i < Number(count ?? 1); i++) added.add(Number(from) + i);
       }
     }
+    found.push({ file, text, added });
+  }
+  return found;
+}
+/** Applies the checkable part of reference/standards.md to the lines this run added. */
+function runStandards(run, code) {
+  const { state } = run;
+  const problems = [];
+  const allowed = [];
+  for (const { file, text, added } of code) {
     const r = judge(file, text, added);
     problems.push(...r.problems);
     allowed.push(...r.allowed);
@@ -1012,7 +1065,7 @@ const commands = {
     say(`Research "${name}" is ready.`, ...researchLines({ uses: [{ name, ...about }] }), ...(unread.length ? [`Not looked in: ${unread.join(', ')}.`] : []), log.length ? `The hook saw ${asked.length} different searches and ${opened.size} pages opened.` : '', `Everything, for the user to read: ${files.shown}`);
   },
 
-  submit() {
+  async submit() {
     const run = need('plan');
     const { root, state } = run;
     if (!fs.existsSync(planPath(run))) refuse(`write the plan to ${planPath(run)} first.`);
@@ -1020,6 +1073,8 @@ const commands = {
     const missing = ['Goal', 'Approach', 'Research', 'Security', 'Tasks', 'Verification'].filter((h) => !new RegExp(`^## ${h}\\b`, 'm').test(text));
     if (missing.length) refuse(`plan.md is missing these sections: ${missing.map((h) => `"## ${h}"`).join(', ')}.${missing.includes('Research') ? ' "## Research" holds a line "Uses: <name>" or "None needed: <reason>".' : ''}`);
     const parts = text.split(/^### (?=T\d+:)/m).slice(1);
+    const scale = text.split(/^## Approach\b.*$/m)[1].split(/^## /m)[0].match(/^[\s*_-]*Scale:[\s*_]*([^\s<].*)$/im)?.[1].trim();
+    if (!scale || scale.length < 12) refuse('the Approach section needs a line "Scale: <how much there will be, and what the chosen way costs then>", such as "Scale: up to 50,000 orders. Looked up through a Map, so one pass over them". Where size plays no part, write "Scale: does not matter, <why>".');
     const security = text.split(/^## Security\b.*$/m)[1].split(/^## /m)[0];
     const [, level, reason] = security.match(/^[\s*_-]*Risk:[\s*_]*(low|high)\b(?!\s*(?:or|\/)\s*high)[\s*:.,;(\u2013\u2014-]*(.*)$/im) || [];
     if (!level || !reason.trim()) refuse('the Security section needs a line "Risk: low" or "Risk: high", followed by the reason. If in doubt, it is high.');
@@ -1061,13 +1116,14 @@ const commands = {
       if (!/\blake\b.*--wfail/.test(state.checks.spec || '')) refuse('the check named "spec" must run lake build with --wfail.');
       if (!/test_differential/.test(state.checks.oracle || '')) refuse('the check named "oracle" must run tests/test_differential.py.');
     }
-    const patch = { tasks, draft: draft && { hash: draft, covers }, checkFiles, planned: scope.paths, known, research, risk: { level: level.toLowerCase(), reason: reason.trim() }, submitted: { at: now(), plan: sha(text) } };
+    const patch = { tasks, draft: draft && { hash: draft, covers }, checkFiles, planned: scope.paths, known, research, scale, risk: { level: level.toLowerCase(), reason: reason.trim() }, submitted: { at: now(), plan: sha(text) } };
     Object.assign(state, patch);
     update('plan', ({ state: fresh }) => Object.assign(fresh, patch));
     say(`Plan accepted with ${tasks.length} task(s).`, 'Checks that will gate every commit:', showChecks(state));
     say(state.risk.level === 'low'
       ? `Risk: low (${state.risk.reason}). Tell the user the CISO will not run unless the finished code turns out to touch something sensitive, and that they can ask for him anyway.`
       : `Risk: high (${state.risk.reason}). The CISO will attack the finished code.`);
+    say(`Scale: ${scale}`);
     const packages = scope.paths.filter((f) => MANIFEST.test(f));
     say('Tell the user what the approach rests on. Research:', ...researchLines(research).map((l) => `  ${l}`), ...(research.none && packages.length ? [`  The plan may change ${packages.join(', ')}. If it adds a dependency, that choice was not researched, and the user should know.`] : []));
     if (aside.length) say(`Note: these untracked files of the user changed during planning: ${aside.slice(0, 10).join(', ')}. They are not part of this run. If an agent changed one, restore it now with: git show ${state.startTree.slice(0, 12)}:<path>`);
@@ -1094,6 +1150,7 @@ const commands = {
     for (const [name, k] of Object.entries(known)) say(`WARNING to pass on to the user, name by name: ${name} fails already, and approving the plan accepts these ${k.names.length} failures. Anything else that fails still stops every commit. Reason: ${k.reason}`, ...k.names.slice(0, 20).map((n) => `  ${n}`), ...(k.names.length > 20 ? [`  and ${k.names.length - 20} more, listed in the run folder under logs/baseline-${name}.log`] : []));
     const failing = (state.baseline || []).filter((b) => !b.pass && b.name in state.checks && !known[b.name]).map((b) => b.name);
     if (failing.length) say(`WARNING to pass on to the user: already failing before any change: ${failing.join(', ')}. No commit is possible until that passes, so the plan must fix it first.`);
+    say(...await landscape(run, scope.paths));
     if (!hookSeen(root)) {
       say(`WARNING to pass on to the user: Fikr's hook did not run in this tool, so its gates rest on instructions alone. ${harness === 'codex' ? 'In Codex, open /hooks and trust the Fikr hooks.' : 'See "What is enforced" in the Fikr README.'}`);
     }
@@ -1170,7 +1227,8 @@ const commands = {
     const results = runChecks(run, 'check');
     const automated = results.length;
     const fewer = results.filter((x) => x.pass && x.ran !== null && x.ran < (run.state.most?.[x.name] || 0)).map((x) => ({ key: sha(`fewer\0${x.name}\0${x.ran}`), text: `the check "${x.name}" ran ${x.ran} tests, and ${run.state.most[x.name]} earlier in this run` }));
-    results.push(runStandards(run));
+    const code = addedCode(run);
+    results.push(runStandards(run, code));
     const pass = results.every((r) => r.pass);
     const tree = candidate(run);
     if (tree !== before) {
@@ -1178,7 +1236,7 @@ const commands = {
       refuse(`project files changed while the checks ran, so the result says nothing about the current code:\n  ${files.slice(0, 15).join('\n  ')}\nRun check again when nothing else is editing the project. If a check writes these files itself, its output belongs in .gitignore.`);
     }
     const old = results.filter((x) => x.known).map((x) => ({ key: sha(`known\0${x.name}\0${x.known.join('\0')}`), text: `the check "${x.name}" still fails in ${x.known.length} place(s), as before the run: ${x.known.slice(0, 8).join('; ')}${x.known.length > 8 ? ` and ${x.known.length - 8} more` : ''}. Reason in the plan: ${run.state.known[x.name].reason}` }));
-    const found = [...doubts(run, tree), ...fewer, ...old];
+    const found = [...doubts(run, tree), ...fewer, ...old, ...slowly(run, code), ...overlooked(run, tree)];
     const { state } = record(({ state: s }) => {
       s.allowed = run.state.allowed;
       const { ids, open } = numbered(s, found);
@@ -1364,12 +1422,14 @@ const commands = {
     const verdicts = state.verdicts || [];
     const judgedLine = (d) => `- ${d.id} ${d.text}\n  ${state.judged?.[d.id] || 'not judged'}`;
     const extras = (state.doubts || []).filter((d) => d.extra);
-    const doubted = (state.doubts || []).filter((d) => !d.extra);
+    const doubted = (state.doubts || []).filter((d) => !d.extra && !d.about);
+    const wondered = (state.doubts || []).filter((d) => d.about);
     const onCopy = state.check.results.some((r) => r.name !== 'standards' && !state.inFolder?.includes(r.name));
     const report = [
       `# ${state.id}`, '', `Branch: ${state.branch}, from ${state.baseBranch}`, `Changes: ${stat}`, '',
       '## Commits', log, '', '## Tasks',
       ...state.tasks.map((t) => `- ${t.id} ${t.status}: ${t.title}${t.commit && t.status === 'done' ? ` (in ${t.commit})` : ''}${t.reason ? `. Reason given: ${t.reason}\n  The reviewer: ${state.judged?.[t.id] || 'not judged'}` : ''}`), '',
+      ...(state.scale ? ['## Size', state.scale, ''] : []),
       ...(state.research ? ['## Research', ...researchLines(state.research).map((l) => (l.startsWith('  ') ? l : `- ${l}`)), ''] : []),
       '## Proof',
       ...state.check.results.map((r) => `- ${r.name}: pass${r.known ? `, except for ${r.known} failure(s) from before the run that you accepted` : ''}${state.inFolder?.includes(r.name) ? ', in the project folder. Nothing shows that it holds for a fresh clone' : ''}`), ...(state.check.results.some((r) => r.name !== 'standards') ? [] : ['- This project has no automated checks of its own.']),
@@ -1386,6 +1446,7 @@ const commands = {
       `- Details, with the notes that did not block: ${Object.values(REPORTS).filter((f) => fs.existsSync(path.join(runDir, f))).join(', ')}, in the run folder`,
       ...(verdicts.some((v) => !v.pass) ? ['', '## Every verdict', ...verdicts.map((v) => `- ${v.at.slice(0, 16).replace('T', ' ')} ${REPORTS[v.of].replace('.md', '')} at ${v.head}: ${v.pass ? 'pass' : 'FAIL'}, ${v.summary}${v.open?.length && !v.pass ? ` (${v.open.join('; ')})` : ''}`)] : []),
       ...(extras.length ? ['', '## Files that the plan did not name', 'Below each is what the reviewer said.', ...extras.map(judgedLine)] : []),
+      ...(wondered.length ? ['', '## Size and reach', 'What the script saw and could not judge. Below it is what the reviewer said.', ...wondered.map(judgedLine)] : []),
       ...(doubted.length ? ['', '## Changes to tests and checks', 'Each can be right, or can hide a broken program. Below it is what the reviewer said.', ...doubted.map(judgedLine)] : []),
       ...(state.allowed?.length ? ['', '## Exceptions to the code standards', ...state.allowed.map((a) => `- ${a}`)] : []),
       ...(cleared(state).length ? ['', '## Looked like secrets, and were cleared', 'Check these yourself before you push.', ...cleared(state).map((c) => `- ${c}`)] : []),
@@ -1452,7 +1513,7 @@ const commands = {
         return `${x.tree === tree ? said : `out of date, the last one was a ${said}`}${x.summary ? ` (${x.summary})` : ''}`;
       };
       if (state.oracle) say(`Locked Lean spec for ${state.oracle.covers.join(', ')}. Planted mistakes on current code: ${state.mistakes?.tree === tree ? `${state.mistakes.caught} of ${state.mistakes.tried} caught${state.mistakes.missed.map((m) => `\n  missed: ${m}`).join('')}` : needsMistakes(run) ? 'not run' : 'not needed'}`);
-      if (state.doubts?.length) say('Changes to tests and checks, and files that the plan did not name, for the reviewer to judge one by one:', ...state.doubts.map((d) => `  ${d.id}  ${d.text}`));
+      if (state.doubts?.length) say('Changes to tests and checks, and what else the script noticed, for the reviewer to judge one by one:', ...state.doubts.map((d) => `  ${d.id}  ${d.text}`));
       if (state.allowed?.length) say('Exceptions to the code standards, for the reviewer to judge:', ...state.allowed.map((a) => `  ${a}`));
       if (cleared(state).length) say('Looked like secrets and were cleared, for the reviewer to judge:', ...cleared(state).map((c) => `  ${c}`));
       say(`Checks on current code: ${word(state.check)}`, `Review of current code: ${word(state.review)}`, `CISO: ${cisoReasons(run).join('; ') || 'not needed so far'}`, `Security test of current code: ${word(state.security)}`);
@@ -1464,6 +1525,20 @@ const commands = {
       }
     }
     say(`Next: ${nextStep(state)}`);
+  },
+
+  async map([what, ...rest]) {
+    const root = findActive(process.cwd())?.root || quietly(() => path.resolve(git(['rev-parse', '--show-toplevel'], { cwd: process.cwd() }).out)) || refuse('the map needs a project that git tracks.');
+    const map = await openMap(root);
+    if (!map.size) refuse('there are no files here yet.');
+    const text = rest.join(' ').trim();
+    if (what && !text) refuse('usage: map | map find "<words>" | map file <path> | map uses <name> | map impact <path> [<path> ...]');
+    if (!what) return say(...mapText.whole(map));
+    if (what === 'find') return say(...mapText.places(map, text));
+    if (what === 'uses') return say(...mapText.mentions(map, text.replace(/\(.*$/, '').split(/[.:#]+/).at(-1).trim()));
+    if (what === 'file') { const files = onMap(map, root, text); return files.length > 1 ? refuse(`${text} is a folder with ${files.length} files. Ask for one of them, or use map find.`) : say(...mapText.one(map, files[0])); }
+    if (what === 'impact') return say(...mapText.reach(map, [...new Set(rest.flatMap((p) => onMap(map, root, p)))]));
+    return refuse(`"${what}" is not something the map answers. It knows find, file, uses and impact.`);
   },
 
   guide([topic]) {

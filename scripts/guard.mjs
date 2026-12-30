@@ -9,6 +9,7 @@ import { danger, sameOrAbove, unquoted, writesTo } from './danger.mjs';
 import { BROKEN, REPORTS, findActive, nextStep, seal } from './lib.mjs';
 import { ROOT, names } from './render.mjs';
 import { notPublic } from './research.mjs';
+import { covering, isWritten } from './scope.mjs';
 import { hint, scanLine } from './secrets.mjs';
 
 const harness = process.argv[process.argv.indexOf('--harness') + 1 || Infinity] || 'claude';
@@ -84,7 +85,13 @@ seal(''); // makes the key now if there is none, because a tool may run the scri
 const active = findActive(input.cwd);
 
 if (input.event === 'start') {
-  if (!active) end();
+  if (!active) {
+    // Agents seldom use a tool that nobody mentions to them, so where the user works with Fikr they hear of its map.
+    const above = (dir) => (fs.existsSync(path.join(dir, '.fikr', 'map', 'index')) ? dir : path.dirname(dir) === dir ? null : above(path.dirname(dir)));
+    if (!input.cwd || !above(path.resolve(input.cwd))) end();
+    const text = `This project has a map that is always up to date. Ask it before you search blindly or change something others may use: node "${self}" map find "<words>", map file <path>, map uses <name>, or map impact <path>. For exact text, use your own search.`;
+    end(harness === 'cursor' ? { additional_context: text } : text);
+  }
   if (active.broken) end(names(`Fikr: run ${active.id || '(unknown)'} is active here, but ${BROKEN[active.broken]}`, harness));
   const mine = harness === 'claude' && active.state.session === input.session;
   const text = names(`An unfinished Fikr run exists in this project: ${active.id} (${active.state.kind}, stage ${active.state.stage}).\n` +
@@ -180,7 +187,7 @@ if (cmd) {
   // Arguments must be bare words or double-quoted text without $, backtick or backslash, so no shell can expand them.
   const m = cmd.trim().match(/^node "([^"$`]+)" ([\w-]+)((?: +(?:[\w./:=@+,-]+|"[^"$`\\\r\n]*"))*)$/);
   if (m && m[1].replace(/\\/g, '/') === self) {
-    if (harness === 'claude' && /^(start|set-check|drop-check|use|leave|extra|submit|check|commit|done|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards|research)$/.test(m[2])) {
+    if (harness === 'claude' && /^(start|set-check|drop-check|use|leave|extra|submit|check|commit|done|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards|research|map)$/.test(m[2])) {
       end(answer('allow', 'bookkeeping'));
     }
     end();
@@ -259,6 +266,9 @@ for (const file of input.files) {
   if (state.stage === 'plan') {
     deny('no project files change before the user approves the plan. Put notes and repro scripts in ' +
       `${path.join(runDir, 'scratch')}. If the user wants an edit unrelated to this run, they can type /fikr:stop first.`);
+  }
+  if (state.planned && !covering(state.planned)(rel, 'exactly') && fs.existsSync(abs) && fs.statSync(abs).isFile() && isWritten(fs.readFileSync(abs, 'utf8'), true)) {
+    deny(`${rel} says at its top that a tool writes it, so a change by hand is lost the next time that tool runs. Change what it is made from, and run the tool. If it really must be changed by hand, the plan has to name it.`);
   }
 }
 

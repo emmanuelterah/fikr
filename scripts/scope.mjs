@@ -111,6 +111,14 @@ const LOCKS = [
 /** What a test run writes down to compare with later. */
 const RECORDED = /\.(snap|ambr)$|(^|\/)(__snapshots__|__screenshots__|__image_snapshots__|visual-regression|[^/]+-snapshots)\//i;
 const GENERATED = /(^|\/)(__generated__|generated|gen)\/|\.(generated|gen|pb)\.\w+$|_pb2(_grpc)?\.pyi?$|(^|\/)next-env\.d\.ts$|(^|\/)(openapi|swagger)[^/]*\.(json|ya?ml)$/i;
+/** What stands at the top of a file that a tool writes: a plain warning not to edit it, or only that it was made that way. */
+const HANDS_OFF = /@generated\b|\bdo not (edit|modify|change)\b|\bchanges\b.{0,60}\bwill be (lost|overwritten)\b/i;
+const MADE = /\bauto-?generated\b/i;
+/** Whether a file says of itself that a tool writes it. With `strict`, only when it also says to keep one's hands off. */
+export function isWritten(text, strict = false) {
+  const top = text.slice(0, 800).split('\n').slice(0, 12).filter((l) => /^\s*(\/\/|\/?\*|#|--|<!--|;|"""|'''|@)/.test(l)).join('\n');
+  return HANDS_OFF.test(top) || (!strict && MADE.test(top));
+}
 const TEXTS = /(^|\/)(locales?|i18n|lang(uages)?|translations?|messages)\//i;
 const DOCS = /\.(mdx?|rst|adoc)$/i;
 const ORDERS = /(^|\/)(CLAUDE|AGENTS|GEMINI|copilot-instructions)(\.local)?\.md$|(^|\/)\.(claude|codex|cursor|gemini|github)\//i;
@@ -158,6 +166,11 @@ export function shown(odd, most = 4) {
     return `${({ A: 'new', D: 'deleted' }[c.status] || 'changed').padEnd(8)} ${top ? `${top} (${count.get(top)} files)` : c.file}${c.secret ? '  [often private]' : ''}`;
   });
   return [...new Set(lines)];
+}
+/** Says whether the plan names a file, by itself or through its folder. */
+export function covering(paths) {
+  const named = paths.map(matcher);
+  return (file, word) => named.some((m) => { const how = m(file.toLowerCase()); return word ? how === word : Boolean(how); });
 }
 /** The folders and patterns among the paths, since the user approves everything in them. */
 export function wide(paths, files) {

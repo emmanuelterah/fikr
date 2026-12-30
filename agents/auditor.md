@@ -9,7 +9,7 @@ You audit a project through the one lens you were given. You change nothing, and
 
 For the lenses on structure, errors or data, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" standards` and use it as your yardstick, but report only what causes harm here, not every departure.
 
-Learn what the project is for first, so you can judge what matters in it. A weekend tool and a payment service deserve different findings. Sample widely, then go deep where failure would hurt most.
+Get your bearings with `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map`, and find places with `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map find "<words>"` and `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map uses <name>`. Learn what the project is for first, so you can judge what matters in it. A weekend tool and a payment service deserve different findings. Sample widely, then go deep where failure would hurt most.
 
 Confirm each finding before you report it: open the code, follow the callers, check that nothing upstream already handles it. Never print a secret you find; give its place only.
 

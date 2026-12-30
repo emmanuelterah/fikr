@@ -33,6 +33,29 @@ Also:
 - Test the rollback: make the second write fail and assert that the first is gone. Test the race where it matters.
 - If the store has no transactions, the plan says what happens after a half-finished write.
 
+## Size and speed
+
+First ask how many there will be. The answer decides, and the plan holds it in its Scale line.
+
+- **Take the simplest thing that is fast enough at that size.** For a few dozen items, a plain loop beats every clever structure. For what grows with users, orders or time, the way it grows matters more than any detail.
+- **Nothing twice for every item.** No search through a list, query, request or sort inside a loop over data that grows. Build a Map or Set once, fetch the rows together, or let the database join. **[the script points these out, and the reviewer judges them]**
+- **Use what exists** before writing your own: the sort, the search, the heap and the text functions of the language, and the indexes of the database. Write an algorithm yourself only when nothing fits, name it in the docstring, and test it against a slow and obvious version.
+
+| To do | Use |
+| :- | :- |
+| Look up by a key | A Map, or a database index |
+| Ask whether something is in there | A Set |
+| Look up in data that is sorted and rarely changes, or find a range | Binary search. Sorting only to search once costs more than it saves |
+| Get the smallest or largest few of many | A heap, or `ORDER BY` with `LIMIT` |
+| Join two lists | A Map of one, then one pass over the other |
+| Take from the front | A queue, not `shift()` on a long array |
+| Find what depends on what, or a way through | A graph with a breadth-first or topological walk |
+| Find by the beginning of a word, or by words in texts | A sorted list or trie. The full-text index of the database |
+| Avoid the same slow work again | A cache, only with a limit and a rule for when it is out of date |
+
+- **The database does the work** where the data is: filter, join, count and sort there, with an index for every column that a growing table is searched or joined by. Lists that grow are read page by page.
+- **Measure before you make code harder to read** for speed, and keep the numbers in the commit message. Where the plan names a large size, one test runs with that much data.
+
 ## Errors
 
 - **Specific types.** Each kind of failure a caller could treat differently has its own type, in a small family for the module, such as `InsufficientFundsError`. **[checked: no bare or catch-all handlers, no throwing the general type]**
