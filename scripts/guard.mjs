@@ -8,6 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { danger, sameOrAbove, unquoted, writesTo } from './danger.mjs';
 import { BROKEN, REPORTS, findActive, nextStep, seal } from './lib.mjs';
 import { ROOT, names } from './render.mjs';
+import { notPublic } from './research.mjs';
+import { hint, scanLine } from './secrets.mjs';
 
 const harness = process.argv[process.argv.indexOf('--harness') + 1 || Infinity] || 'claude';
 const self = `${ROOT}/scripts/fikr.mjs`;
@@ -18,6 +20,9 @@ const firstOf = (o, keys) => keys.map((k) => o?.[k]).find((v) => typeof v === 's
 const FILE_KEYS = ['file_path', 'filePath', 'path', 'TargetFile', 'target_file', 'AbsolutePath', 'notebook_path'];
 const byName = (name, args, shells, edits) => ({
   command: shells.test(name) ? firstOf(args, ['command', 'CommandLine', 'cmd']) : undefined,
+  search: /^(web_?search|search_web)$/i.test(name) ? firstOf(args, ['query', 'search_term', 'searchTerm']) : undefined,
+  reads: /^(read|grep|glob|list|ls)$/i.test(name),
+  page: /^(web_?fetch|read_url_content)$/i.test(name) ? firstOf(args, ['url', 'Url']) : undefined,
   files: edits.test(name) ? (/patch/.test(name) ? patchFiles(firstOf(args, ['command', 'patchText', 'patch', 'input'])) : [firstOf(args, FILE_KEYS)].filter(Boolean)) : [],
 });
 const EVENT = { PreToolUse: 'tool', SessionStart: 'start', UserPromptSubmit: 'prompt', preToolUse: 'tool', sessionStart: 'start', beforeSubmitPrompt: 'prompt', tool: 'tool', prompt: 'prompt' };
@@ -122,6 +127,41 @@ const isAgent = (name) => harness === 'cursor' || (harness === 'antigravity' ? i
 const AUTHORS = { [REPORTS.review]: 'fikr:reviewer', [REPORTS.security]: 'fikr:ciso' };
 
 const cmd = input.command;
+
+// --- Research --------------------------------------------------------------
+// These agents read pages that anyone may have written. So they reach nothing that a page could make them give away or break.
+const onWeb = /^fikr:(researcher|skeptic)$/.test(input.role || '');
+/** What a path is within .fikr/research: {name, own}, where `own` says who alone writes it. Null for every other path. */
+function researchFile(file, from = input.cwd || active?.root || '.') {
+  const name = path.resolve(from, String(file).replace(/^["']|["']$/g, '')).replace(/\\/g, '/').match(/\/\.fikr\/research(?:\/(.*))?$/i)?.[1]?.toLowerCase();
+  if (name === undefined) return null;
+  return { name, own: /\.skeptic-[^/]*$/.test(name) ? 'skeptic' : /\.(json|log)$|\.checked\.md$/.test(name) ? 'script' : null };
+}
+if (onWeb && (cmd || input.reads)) deny('this agent works on the web only. It runs no commands and reads no files. Report what should be looked at or tried out here, and the lead does it.');
+for (const file of input.files) {
+  const at = researchFile(file);
+  if (onWeb && !(at?.own === 'skeptic' && input.role === 'fikr:skeptic')) deny(`this agent changes no files${input.role === 'fikr:skeptic' ? ' except the one with its verdict, at the path it was given' : '. Its answer is its report'}.`);
+  if (at?.own === 'script') deny(`${at.name} is written by the Fikr script only.`);
+  if (at?.own === 'skeptic' && !isAgent('fikr:skeptic')) deny('only the fikr:skeptic agent writes its verdict. If it is wrong, say so with a "Disputed:" line in the research, and the user sees both.');
+  if (at && active?.state.stage === 'build' && active.state.research?.uses?.some((u) => at.name === `${u.name}.md`)) deny('the approved plan rests on this research, so it stays as it is until the run ends. For something new, use another name.');
+}
+if (cmd && writesTo(cmd, (text, folder) => Boolean(researchFile(text, folder ? path.resolve(input.cwd || '.', String(folder).replace(/^["']|["']$/g, '')) : undefined)?.own))) deny('what the skeptic and the Fikr script write about research is not changed through the shell.');
+if (input.search || input.page) {
+  if (!active && !onWeb) end();
+  const [secret] = scanLine('search', `${input.search || ''} ${input.page || ''}`);
+  if (secret) deny(`that would send ${secret.what} to a website (${hint(secret)}). Leave it out.`);
+  const bad = onWeb && input.page && notPublic(input.page);
+  if (bad) deny(`the address ${bad}. Research uses public pages only.`);
+  if (onWeb) {
+    const folder = (dir) => (fs.existsSync(path.join(dir, '.fikr', 'research')) ? path.join(dir, '.fikr', 'research') : path.dirname(dir) === dir ? null : folder(path.dirname(dir)));
+    const log = folder(path.resolve(input.cwd || '.'));
+    if (log) fs.appendFileSync(path.join(log, 'searches.log'), `${JSON.stringify({ at: new Date().toISOString(), by: input.role, search: input.search, page: input.page })}\n`);
+    // Its agents hold nothing private, and asking about every page would mean dozens of questions for one piece of research.
+    if (harness === 'claude') end(answer('allow', 'research on a public page'));
+  }
+  end();
+}
+
 if (cmd) {
   const verb = cmd.match(/fikr\.mjs["']?\s+["']?(approve|stop|resume|keep)\b/)?.[1];
   if (verb && (active || harness === 'claude') && !userAsked(verb)) {
@@ -140,7 +180,7 @@ if (cmd) {
   // Arguments must be bare words or double-quoted text without $, backtick or backslash, so no shell can expand them.
   const m = cmd.trim().match(/^node "([^"$`]+)" ([\w-]+)((?: +(?:[\w./:=@+,-]+|"[^"$`\\\r\n]*"))*)$/);
   if (m && m[1].replace(/\\/g, '/') === self) {
-    if (harness === 'claude' && /^(start|set-check|drop-check|use|leave|extra|submit|check|commit|done|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards)$/.test(m[2])) {
+    if (harness === 'claude' && /^(start|set-check|drop-check|use|leave|extra|submit|check|commit|done|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards|research)$/.test(m[2])) {
       end(answer('allow', 'bookkeeping'));
     }
     end();
@@ -195,6 +235,7 @@ for (const file of input.files) {
     return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
   };
   if (inside(path.join(root, '.fikr'))) {
+    if (/^[a-z0-9-]+(\.skeptic-[0-9a-f]+)?\.md$/.test(researchFile(file)?.name || '')) continue;
     if (!inside(runDir)) deny(`only files in ${runDir} may be written under .fikr.`);
     const rel = path.relative(runDir, abs).replace(/\\/g, '/').toLowerCase();
     if (rel === 'state.json' || rel === 'report.md' || rel.startsWith('logs/')) deny(`${rel} is written by the Fikr script only.`);

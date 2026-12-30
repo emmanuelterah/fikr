@@ -90,10 +90,11 @@ const tools = {
       write(path.join(dir, 'plugin.json'), JSON.stringify({ name: 'fikr', displayName: 'Fikr', version, description }, null, 2) + '\n');
       skills(path.join(dir, 'skills'), 'antigravity');
       const may = { builder: ['write_file', 'edit_file'], investigator: ['write_file'], reviewer: ['write_file'], ciso: ['write_file', 'search_web'], 'spec-writer': ['write_file', 'edit_file'] };
+      const web = { researcher: ['search_web', 'read_url_content'], skeptic: ['search_web', 'read_url_content', 'write_file'] };
       agents(path.join(dir, 'agents'), 'antigravity', 'md', ({ name, description, body }, a) =>
-        yaml({ name, description, mainAgent: false, tools: ['read_file', 'run_command', ...(may[a] || [])] }) + body);
+        yaml({ name, description, mainAgent: false, tools: web[a] || ['read_file', 'run_command', ...(may[a] || [])] }) + body);
       write(path.join(dir, 'hooks.json'), JSON.stringify({
-        fikr: { PreToolUse: [{ matcher: 'run_command|write_file|edit_file', hooks: [{ type: 'command', command: guard('antigravity'), timeout: 10 }] }] },
+        fikr: { PreToolUse: [{ matcher: 'run_command|write_file|edit_file|search_web|read_url_content', hooks: [{ type: 'command', command: guard('antigravity'), timeout: 10 }] }] },
       }, null, 2) + '\n');
       return 'Restart Antigravity and check that the plugin "fikr" is listed. Then type /fikr-feature and your request.';
     },
@@ -104,10 +105,10 @@ const tools = {
       const dir = path.join(home, '.cursor');
       skills(path.join(dir, 'skills'), 'cursor', { 'disable-model-invocation': true });
       agents(path.join(dir, 'agents'), 'cursor', 'md', ({ name, description, body }, a) =>
-        yaml({ name, description, ...(['scout', 'auditor'].includes(a) ? { readonly: true } : {}) }) + body);
+        yaml({ name, description, ...(['scout', 'auditor', 'researcher'].includes(a) ? { readonly: true } : {}) }) + body);
       const hook = { command: guard('cursor'), timeout: 10 };
       mergeHooks(path.join(dir, 'hooks.json'), {
-        preToolUse: { ...hook, matcher: 'Shell|Write|Delete' }, beforeSubmitPrompt: hook, sessionStart: hook,
+        preToolUse: { ...hook, matcher: 'Shell|Write|Delete|WebSearch|WebFetch' }, beforeSubmitPrompt: hook, sessionStart: hook,
       }, { version: 1 });
       return 'Restart the editor. Then type /fikr-feature and your request.';
     },
@@ -123,7 +124,7 @@ const tools = {
       if (remove) drop(file);
       else {
         write(file, JSON.stringify({ hooks: {
-          PreToolUse: [{ matcher: 'Bash|Edit|Write', hooks: [hook] }], UserPromptSubmit: [{ hooks: [hook] }], SessionStart: [{ hooks: [hook] }],
+          PreToolUse: [{ matcher: 'Bash|Edit|Write|WebSearch|WebFetch', hooks: [hook] }], UserPromptSubmit: [{ hooks: [hook] }], SessionStart: [{ hooks: [hook] }],
         } }, null, 2) + '\n');
       }
       return 'Start Grok in your project and trust the folder with /hooks-trust. Then type /fikr-feature and your request.';

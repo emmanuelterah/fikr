@@ -7,10 +7,10 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { findings } from '../scripts/lib.mjs';
 import { exposure, readChange } from '../scripts/risk.mjs';
 import { hint, scanLine, scanPath } from '../scripts/secrets.mjs';
 import { FIKR, GUARD, INSTALL, project, scripts, slash, temp } from './project.mjs';
+import { findings } from '../scripts/lib.mjs';
 
 test('a full run: every gate holds, then finish writes the report', () => {
   const p = project();
@@ -65,6 +65,7 @@ test('start refuses dirty, commitless and non-git projects, and a second run', (
 test('a new project starts from an empty folder', () => {
   const p = project({ git: false, pkg: false });
   p.ok('start', 'new', 'app', '--session', 's1');
+  p.settle('stack');
   p.ok('set-check', 'test', 'node t.cjs');
   p.plan();
   p.ok('submit');
@@ -357,9 +358,9 @@ test('install writes every tool, keeps the user\'s own hooks, and removes itself
   const merged = JSON.parse(fs.readFileSync(codexHooks, 'utf8'));
   assert.equal(merged.hooks.PreToolUse.length, 2);
   assert.equal(merged.hooks.UserPromptSubmit.length, 1);
-  assert.equal(files().filter((f) => f.endsWith('SKILL.md')).length, 11 * 4);
+  assert.equal(files().filter((f) => f.endsWith('SKILL.md')).length, 12 * 4);
   assert.match(fs.readFileSync(path.join(home, '.gemini/config/plugins/fikr/agents/fikr-reviewer.md'), 'utf8'), /tools: .*write_file/);
-  for (const f of files()) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /CLAUDE_|\/fikr:|\bfikr:(reviewer|ciso|builder|scout)|\{\{|!`/, f);
+  for (const f of files()) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /CLAUDE_|\/fikr:|\bfikr:(reviewer|ciso|builder|scout|researcher|skeptic)|\{\{|!`/, f);
   assert.equal(run('--remove', ...all).status, 0);
   assert.deepEqual(JSON.parse(fs.readFileSync(codexHooks, 'utf8')), mine);
   assert.deepEqual(files().filter((f) => !/hooks\.json(\.before-fikr)?$/.test(f)), []);

@@ -45,6 +45,7 @@ The installer writes only to your home folder, keeps any hooks you already have,
 | `/fikr:security` or `/fikr:security login` | Have the CISO attack the project, then fix what broke |
 | `/fikr:verified the wallet transfer rules` | Build important logic against rules you approve and a machine checks |
 | `/fikr:new a habit tracker for students` | Go from an idea to a tested first version |
+| `/fikr:research which payment provider fits a shop in Kenya` | Get the best known answer, with proof. Changes nothing, and needs no plan |
 | `/fikr:approve` | Approve the plan and start the build |
 | `/fikr:status` | See where the run stands |
 | `/fikr:keep` | Say that a change made to the project during planning is yours |
@@ -61,7 +62,7 @@ You can keep working while Fikr plans. If you change a file, it asks whose chang
 
 ## How a run goes
 
-1. **Plan.** Agents study the project and Claude writes a plan. No project file may change yet.
+1. **Plan.** Agents study the project, and look up the best known approach when the plan chooses something new. Claude writes a plan. No project file may change yet.
 2. **You approve.** Ask for changes in plain words, or type `/fikr:approve`.
 3. **Build.** One agent builds one task at a time. A commit goes through only if the checks passed on exactly that code, in a clean copy of it.
 4. **Review.** A fresh agent that did not write the code tries to break it. It writes what it found to a file, so the findings survive a closed session. Blocking ones are fixed and reviewed again.
@@ -69,6 +70,41 @@ You can keep working while Fikr plans. If you change a file, it asks whose chang
 6. **Finish.** You get a report and a branch named `fikr/<name>`. You merge and push.
 
 It stops and asks you after six failed checks in a row, three failed reviews or security tests, or when it needs something irreversible.
+
+## Research
+
+An agent that plans from memory plans with what was true when it was trained. So Fikr looks things up, in two places:
+
+- **On its own**, with `/fikr:research <question>`, for anything you want to know. Add `quick` or `deep` to say how far it should go.
+- **Inside every plan.** The plan either rests on research, or says why nothing had to be looked up. You see which of the two before you approve. `/fikr:new` always needs research, because it chooses a whole stack.
+
+How it works:
+
+1. Several researcher agents search at once, each from a different side: official documentation, source code and issues, package registries, security advisories, standards, papers, reports from teams that run it, forums, and comparable products. One of them looks only for reasons against.
+2. **A script opens every page that is cited and looks for the quoted words.** A page that does not exist or does not say that stops the research. A page that a script may not read counts as not confirmed, and the answer cannot rest on it alone.
+3. What the answer rests on needs a first-hand source, two different sites, or a small trial on your computer.
+4. A second agent, the skeptic, opens the sources again. It judges whether they really show the claim, and searches for what speaks against the answer. If the lead disagrees with it, you see both sides.
+5. You get the answer, the other options, what speaks against it, where nothing was found, and a file with every quote and its address.
+
+| Depth | For | Confirmed pages at least | Skeptic |
+| :- | :- | :- | :- |
+| `quick` | One narrow choice | 2 | No |
+| `normal` | A library, a service, a design | 5, on 3 sites | Yes |
+| `deep` | What is expensive to undo | 10, on 5 sites | Yes |
+
+It is kept in `.fikr/research/`, so a later plan can use it again. After 90 days it no longer counts until someone has looked for what changed.
+
+Why so strict: in a [study of 14 models](https://arxiv.org/abs/2605.06635), nearly all links in their answers worked, but for the leading ones only 39 to 77% of the cited statements were backed by the page. In the two models where it was tried, more searching by one agent made it worse. That is why there are several agents with few pages each, and why there is a limit on the number of claims.
+
+What it cannot do:
+
+- Read everything there is. It covers kinds of sources and says where it did not look. Paid articles, pages behind a login and PDFs stay closed to the script.
+- Tell that a page is wrong. The words are there, the skeptic found nothing better, and both can be mistaken.
+- Search better than your tool does. Codex may search a stored copy of the web unless you start it with `--search`, and OpenCode may need `OPENCODE_ENABLE_EXA=1`.
+
+Web pages can be written to steer agents. The researchers and the skeptic cannot read your files or use the shell, so a page has little to work with. The hook refuses searches that hold a key or a password, and addresses on your own network. Because of these limits, it lets them search and open public pages in Claude Code without asking you each time.
+
+Claude Code has a `/deep-research` of its own, which votes on each claim. This one adds the look-up by a script, the link to your plan, and the other tools.
 
 ## Against sabotage
 
@@ -156,6 +192,7 @@ A script and a hook enforce these, so they do not depend on the model rememberin
 - Pushing, merging, reverting, rebasing, hard resets, leaving the branch, direct commits, and pull requests or releases on GitHub and GitLab are blocked during a run.
 - A commit holds only files that the approved plan names, that naturally come along with those, such as tests and lock files, or that have a reason in the report. In a new project, where nobody can name every file beforehand, only the often private kinds are stopped.
 - A commit holds exactly the code that was checked. If one of your own git hooks changes it, it must be checked again before the run can finish.
+- A plan says what its approach rests on. Research counts only when a script found every quote on its page, and, except at depth `quick`, when the skeptic judged every claim. Any change to it afterwards means that it must be checked again.
 - Commits that would put a secret in the history are refused: more than 55 formats of keys and tokens, private keys, passwords in code, settings and addresses, new `.env` files, credential files, databases and `node_modules`. See below.
 
 ### Secrets
@@ -191,12 +228,14 @@ How much of this the hook can enforce depends on the tool:
 | Pushes and risky git commands blocked | Yes | Yes | Yes | By instruction |
 | Changed checks, weakened tests, changed records and files outside the plan are caught | Yes | Yes | Yes | Yes |
 | What cannot be undone | You are asked in Claude Code, refused in the others | Refused | Refused | By instruction |
+| Quotes are looked up, and a plan says what it rests on | Yes | Yes | Yes | Yes |
+| The research agents have no files and no shell | Yes, but in Grok they can still read files | Yes | By instruction | By instruction |
 
-The first row and the one about changed checks live in the script, so they hold wherever the commands run. When the hook is not running, for example because Codex has not been told to trust it, Fikr says so when it shows you the plan. In OpenCode the hook infers the calling agent from the latest message in that session; it stops mix-ups, but it is not an authenticated identity. Cursor does not reliably say which agent is calling, so its verdict restriction is only by instruction.
+The first row and the ones about changed checks and quotes live in the script, so they hold wherever the commands run. When the hook is not running, for example because Codex has not been told to trust it, Fikr says so when it shows you the plan. In OpenCode the hook infers the calling agent from the latest message in that session; it stops mix-ups, but it is not an authenticated identity. Cursor does not reliably say which agent is calling, so its verdict restriction is only by instruction.
 
 If the hook cannot start at all, for example because Node.js is missing, Claude Code lets the command through. From version 2.1.295 on, `"onFailure": "block"` in `hooks/hooks.json` changes that. It is off, because it would then block every command in every project.
 
-This guards against mistakes. It is not a security sandbox: shell commands are matched by pattern, so keep Claude Code's own permissions on. In Claude Code, the hook skips the permission prompt only for Fikr's own bookkeeping commands and for the checks you approved with the plan. Everything else follows your permission mode. For a build with few interruptions, turn on "accept edits".
+This guards against mistakes. It is not a security sandbox: shell commands are matched by pattern, so keep Claude Code's own permissions on. In Claude Code, the hook skips the permission prompt only for Fikr's own bookkeeping commands, for the checks you approved with the plan, and for searches and public pages of the research agents. Everything else follows your permission mode. For a build with few interruptions, turn on "accept edits".
 
 The CISO tests your code and local copies of it, never deployed sites. It lowers risk; it cannot prove software unbreakable. For something that handles money or sensitive data, also get a professional penetration test before launch.
 
@@ -204,7 +243,7 @@ The quality of the plan, the code and the review still depends on the model. Rea
 
 ## Files it creates
 
-Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `notes.md`, `review.md`, `security.md`, `report.md` and the logs. Git ignores the folder. The only file outside your project is the key `.fikr-key` in your home folder. If a tool keeps Fikr from reading it, set `FIKR_KEY_DIR` to another folder outside the project.
+Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `notes.md`, `review.md`, `security.md`, `report.md` and the logs. Research is in `.fikr/research/`: `<name>.md`, and `<name>.checked.md` with every quote for you to read. Git ignores the folder. The only file outside your project is the key `.fikr-key` in your home folder. If a tool keeps Fikr from reading it, set `FIKR_KEY_DIR` to another folder outside the project.
 
 ## Change it to suit you
 
@@ -212,6 +251,9 @@ Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `no
 | :- | :- |
 | The stages, plan format and stop rules | `reference/pipeline.md` |
 | What each job does differently | `skills/<job>/SKILL.md` |
+| How research is done | `reference/research.md`, `agents/researcher.md` and `agents/skeptic.md` |
+| How much each depth asks for, and how quotes are compared | `scripts/research.mjs` |
+| Another place to search, such as an MCP server | The `tools:` line of `agents/researcher.md`: add `mcp__<server>__*`. The hook does not watch such a tool |
 | How an agent works, or its model | `agents/<agent>.md` |
 | What the CISO attacks, and what fails a run | `agents/ciso.md` |
 | The code standards | `reference/standards.md`, and `scripts/standards.mjs`, `scripts/comments.mjs` and `scripts/lexer.mjs` for the checked part |

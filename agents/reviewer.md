@@ -14,6 +14,7 @@ If the folder already holds a `review.md`, an earlier round wrote it. Do your ow
 Work through these:
 
 1. **The goal.** Go through the plan's Goal, each "Done when", and Verification. Find the code and the test that prove each one. Unproven means not done.
+   If the plan rests on research, read `.fikr/research/<name>.checked.md`. Does the code do what it found to be best, and does it deal with what spoke against it?
    `status` shows which tasks were skipped, and the reason given. The user approved those tasks, so check for each that the goal is met without it. If it is not, that is a blocking finding.
 2. **Correctness.** Trace the main path, then try to break it: empty, huge, malformed, repeated, concurrent, failing dependency, no permission, old data.
 3. **Tests.** Would they fail if the feature were broken? Look for tests that assert nothing, mock the thing under test, or were weakened, skipped or deleted in this diff.

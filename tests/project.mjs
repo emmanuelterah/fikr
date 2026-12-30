@@ -1,6 +1,7 @@
 // A throwaway project for the tests, with Fikr's script and hook at hand.
 import { after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -15,6 +16,7 @@ const made = [];
 export const temp = (name) => { made.push(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name)))); return made.at(-1); };
 after(() => { for (const dir of made) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); });
 process.env.FIKR_KEY_DIR = temp('fikr key '); // the tests never touch the key of the person who runs them
+const { sealed } = await import('../scripts/lib.mjs'); // after that line, since it looks for the key when it loads
 export const slash = (p) => p.replace(/\\/g, '/');
 
 /** What the tests of other features touch, so that their plan names it. */
@@ -48,9 +50,17 @@ export function project({ git = true, commit = true, pkg = true, home } = {}) {
     bash(command, extra) { return p.hook({ tool_name: 'Bash', tool_input: { command }, ...extra }); },
     edit(f, extra) { return p.hook({ tool_name: 'Edit', tool_input: { file_path: path.join(dir, f) }, ...extra }); },
     get run() { return path.join('.fikr', 'runs', fs.readFileSync(path.join(dir, '.fikr', 'active'), 'utf8').trim()); },
+    /** Research as the script leaves it when everything held. */
+    settle(name) {
+      const text = '# Which stack?\n';
+      const checked = { at: new Date().toISOString(), text: crypto.createHash('sha256').update(text).digest('hex').slice(0, 16), question: 'Which stack?', depth: 'quick', claims: 1, pages: 2, sites: 1, ready: true, notes: [] };
+      p.write(`.fikr/research/${name}.md`, text);
+      p.write(`.fikr/research/${name}.json`, sealed({ name, opened: checked.at, checked, known: {} }));
+      p.research = `Uses: ${name}`;
+    },
     plan(n = 1, risk = 'Risk: high, for the test', lint = 'Lint: none, test project') {
       const tasks = Array.from({ length: n }, (_, i) => `### T${i + 1}: Task ${i + 1}\nFiles: ${p.files || TOUCHED}\nDone when: it works\n`).join('\n');
-      p.write(path.join(p.run, 'plan.md'), `# X\n## Goal\ng\n## Approach\na\n## Security\n${risk}\n## Tasks\n${tasks}\n## Verification\n${lint}\n`);
+      p.write(path.join(p.run, 'plan.md'), `# X\n## Goal\ng\n## Approach\na\n## Research\n${p.research || 'None needed: a test'}\n## Security\n${risk}\n## Tasks\n${tasks}\n## Verification\n${lint}\n`);
     },
     begin(n, risk) { p.ok('start', 'feature', 'demo thing', '--session', 's1'); p.plan(n, risk); p.ok('submit'); p.ok('approve', '--session', 's1'); },
   };

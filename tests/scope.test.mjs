@@ -117,6 +117,7 @@ test('a plan must say what it touches', () => {
 test('in a new project only private files are stopped', () => {
   const p = project({ git: false, pkg: false });
   p.ok('start', 'new', 'x', '--session', 's1');
+  p.settle('stack');
   p.ok('set-check', 'test', 'node t.cjs');
   p.files = 't.cjs';
   p.plan();

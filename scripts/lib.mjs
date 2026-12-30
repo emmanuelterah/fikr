@@ -18,7 +18,7 @@ export function sealed(state) {
   return `${JSON.stringify({ ...body, seal: seal(JSON.stringify(body)) }, null, 2)}\n`;
 }
 /** What is wrong with a state's seal: 'changed', 'unsealed', or null. Without a key there is nothing to compare. */
-function doubt({ seal: mark, ...body }) {
+export function doubt({ seal: mark, ...body }) {
   const right = seal(JSON.stringify(body));
   return !right || mark === right ? null : mark ? 'changed' : 'unsealed';
 }

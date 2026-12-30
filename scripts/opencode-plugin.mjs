@@ -21,7 +21,8 @@ export const Fikr = async ({ directory }) => {
       ask({ hook_event_name: 'prompt', session_id: sessionID, prompt: `/${command}` });
     },
     'tool.execute.before': async ({ tool, sessionID }, { args }) => {
-      if (!/^(bash|shell|edit|write|patch|apply_patch)$/.test(tool)) return;
+      const onWeb = /^fikr-(researcher|skeptic)$/.test(agents.get(sessionID) || '');
+      if (!/^(bash|shell|edit|write|patch|apply_patch|websearch|webfetch)$/.test(tool) && !(onWeb && /^(read|grep|glob|list)$/.test(tool))) return;
       const r = ask({ hook_event_name: 'tool', session_id: sessionID, agent_type: agents.get(sessionID), tool_name: tool, tool_input: args });
       if (r.decision === 'deny') throw new Error(r.reason);
     },

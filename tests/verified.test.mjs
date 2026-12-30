@@ -24,6 +24,8 @@ const PLAN = (covers = 'src/wallet.py') => `# X
 g
 ## Approach
 a
+## Research
+None needed: a test
 ## Security
 Risk: high, money
 ## Verified rules

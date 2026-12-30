@@ -12,6 +12,7 @@ Run every command as one plain call, exactly in this form, with nothing chained 
 | `set-check <name> "<command>"`, `drop-check <name>` | Correct the detected checks, while planning |
 | `use <path>`, `leave <path>` | While planning: let the checks read a file that git ignores, such as `.env`, or make an untracked file part of this run |
 | `baseline` | Run the checks on the project as it was before the run, and list by name what fails already |
+| `guide research`, `research`, `check-research` | Look for the best known approach before you settle on one, see step 4 |
 | `submit` | Validate plan.md and hand it to the user for approval |
 | `check` | Run all approved checks on a clean copy of what will be committed (give the shell call a 600000 ms timeout) |
 | `commit --message "<message>" --task T1` | Commit, only if checks passed on exactly this code. `--task T1,T2` when one commit finishes both |
@@ -35,13 +36,14 @@ No project file changes in this stage. Notes and throwaway scripts go in the run
 1. **Start** the run. If it refuses, tell the user why in plain words and stop.
 2. **Read the project's own rules** (CLAUDE.md, AGENTS.md, README, CONTRIBUTING). They override your habits. Then run `standards` and plan by it.
 3. **Investigate** with the agents your job names. Give each one a specific question. Launch independent ones together, and wait for all of them before you go on. If agents run in the background, end your turn with one line on what you are waiting for; you continue when they report. The same holds in every stage.
-4. **Settle the checks.** Correct what was detected, make sure one of them runs the language's linter, then run `baseline`, so failures that were already there are known. Leave out checks that need a network service or never exit.
+4. **Look for the best known approach** instead of the first one that comes to mind. Run `guide research` and follow it when the plan chooses something new: a library, a service, a protocol, an algorithm, a data model, an architecture, or a way to do what this project has never done. Also when the subject changes fast, and always in a `new` run. `quick` is enough for one narrow choice, `deep` is for what is expensive to undo. The plan then rests on it by name. No research is needed when the project already shows how such things are done and nothing new is chosen, or when the cause of a bug lies in this code. Then the plan says why, and the user sees that nothing was looked up. In doubt, look it up.
+5. **Settle the checks.** Correct what was detected, make sure one of them runs the language's linter, then run `baseline`, so failures that were already there are known. Leave out checks that need a network service or never exit.
    A check that fails before any change stops every commit. When it belongs to this work, fix it in T1. When it does not, name the check under "Known failures" with the reason. The user then accepts those failures by name, and anything else that fails still stops the commit. Never drop a check or loosen it for this.
    Checks run on a clean copy: the files a commit would hold, plus installed packages. Ignored files and files that were untracked before the run are not in it. When `baseline` says a check passes only in the project folder, find out what it lacks. Build output: let the check build it first. A file each developer makes, such as `.env`: `use` it. A tool that cannot work in a copy at all: `set-check <name> "<command>" --in-folder`, as the last resort. The user sees each of these with the plan.
-5. **Think about attack early.** If the work touches login, permissions, payments, uploads, personal data, untrusted input or an outside service, launch `fikr:ciso` with your draft approach and the run folder, for threats the plan must handle.
-6. **Ask only what you must**: a question whose answer changes the plan and that the code cannot answer. Ask them together, once. Otherwise choose, and list the choice under Assumptions.
-7. **Rate the risk honestly.** Low is for changes with nothing to attack: wording, styling, documentation, internal refactoring. High is for anything that touches login, permissions, payments, personal data, uploads, user input, files, commands, databases, outside services, dependencies or configuration. In doubt, high. Low risk skips the CISO, but the script reads the finished code and calls him in if it finds something sensitive.
-8. **Write `plan.md`** in the run folder:
+6. **Think about attack early.** If the work touches login, permissions, payments, uploads, personal data, untrusted input or an outside service, launch `fikr:ciso` with your draft approach and the run folder, for threats the plan must handle.
+7. **Ask only what you must**: a question whose answer changes the plan and that the code cannot answer. Ask them together, once. Otherwise choose, and list the choice under Assumptions.
+8. **Rate the risk honestly.** Low is for changes with nothing to attack: wording, styling, documentation, internal refactoring. High is for anything that touches login, permissions, payments, personal data, uploads, user input, files, commands, databases, outside services, dependencies or configuration. In doubt, high. Low risk skips the CISO, but the script reads the finished code and calls him in if it finds something sensitive.
+9. **Write `plan.md`** in the run folder:
 
        # <title>
        ## Goal
@@ -53,6 +55,10 @@ No project file changes in this stage. Notes and throwaway scripts go in the run
        If it writes data: what shares a transaction, what the database itself enforces, and what
        happens when two requests arrive at once or a step fails halfway.
        The failures a caller can meet, each with its error type and what the user sees.
+       ## Research
+       Uses: <short-name>   (that `check-research` called ready; more than one with commas)
+       What it changed in the approach, and what it says against it.
+       Or, instead of both: None needed: <why nothing new is chosen here>
        ## Assumptions
        ## Risks
        ## Security
@@ -76,7 +82,7 @@ No project file changes in this stage. Notes and throwaway scripts go in the run
    Each task is one commit that leaves the project working. Order tasks so the riskiest assumption is tested first. Match size to the job: a small change is one task, and more than eight means the scope should shrink. Tests belong to the task they prove.
    **A commit takes only the files that the plan names.** So look up the real paths, and list every file the task creates, changes or deletes, with `package.json`, settings, workflows and `.env.example` where they apply. Name a folder such as `src/billing/` when you cannot know the names yet; the user sees that everything in it may change. "Files: none" is for a task that touches no file. No need to name: tests, snapshots, lock files, migrations a tool writes, translations next to a named one, existing documentation, and files with the same name beside a named one, such as `Button.module.css`. A document, spreadsheet, archive, database or photo always needs its own name.
    **How the checks run is approved with the plan**: their commands, the scripts behind them, and the settings of the test runner, linter and compiler. After approval, `check` refuses when any of that changed. So if the work needs such a change, such as a new test setup or a new entry in `tsconfig.json`, name the files under "Check files". A script that a check names and that does not exist yet needs no mention.
-9. **Submit.** Then show the user, in under 25 lines: the goal, the approach, the tasks, the checks, the risk level with its reason and what that means for the CISO, the main security risk if there is one, assumptions and any warnings the script gave. End with: type `/fikr:approve` to start, or tell me what to change. **End your turn there.** Changes mean: edit plan.md, submit, show it again. A "yes" in chat is not enough; ask for the command.
+10. **Submit.** Then show the user, in under 25 lines: the goal, the approach and what it rests on, the tasks, the checks, the risk level with its reason and what that means for the CISO, the main security risk if there is one, assumptions and any warnings the script gave. End with: type `/fikr:approve` to start, or tell me what to change. **End your turn there.** Changes mean: edit plan.md, submit, show it again. A "yes" in chat is not enough; ask for the command.
 
 ## Verified rules
 
