@@ -52,7 +52,7 @@ const end = (out) => {
 const deny = (why) => end(answer('deny', why));
 
 /** The command the user typed, if their message starts with one: /fikr:approve, $fikr-approve, [$fikr-approve](...). */
-const typed = (text) => String(text || '').replace(/<[^<>\n]{1,80}>/g, ' ').match(/^\s*\[?[/$@]?fikr[:-](approve|stop|resume)\b/i)?.[1].toLowerCase();
+const typed = (text) => String(text || '').replace(/<[^<>\n]{1,80}>/g, ' ').match(/^\s*\[?[/$@]?fikr[:-](approve|stop|resume|keep)\b/i)?.[1].toLowerCase();
 
 /** Returns the first target in a command that is not this machine. Reserved test names such as evil.example are fine. */
 function foreignTarget(cmd) {
@@ -120,7 +120,7 @@ const AUTHORS = { [REPORTS.review]: 'fikr:reviewer', [REPORTS.security]: 'fikr:c
 
 const cmd = input.command;
 if (cmd) {
-  const verb = cmd.match(/fikr\.mjs["']?\s+["']?(approve|stop|resume)\b/)?.[1];
+  const verb = cmd.match(/fikr\.mjs["']?\s+["']?(approve|stop|resume|keep)\b/)?.[1];
   if (verb && (active || harness === 'claude') && !userAsked(verb)) {
     deny(`only the user can do that. Ask them to type /fikr:${verb}.`);
   }
@@ -137,7 +137,7 @@ if (cmd) {
   // Arguments must be bare words or double-quoted text without $, backtick or backslash, so no shell can expand them.
   const m = cmd.trim().match(/^node "([^"$`]+)" ([\w-]+)((?: +(?:[\w./:=@+,-]+|"[^"$`\\\r\n]*"))*)$/);
   if (m && m[1].replace(/\\/g, '/') === self) {
-    if (harness === 'claude' && /^(start|set-check|drop-check|use|leave|extra|submit|check|commit|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards)$/.test(m[2])) {
+    if (harness === 'claude' && /^(start|set-check|drop-check|use|leave|extra|submit|check|commit|done|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards)$/.test(m[2])) {
       end(answer('allow', 'bookkeeping'));
     }
     end();

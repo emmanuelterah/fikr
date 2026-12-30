@@ -47,6 +47,7 @@ The installer writes only to your home folder, keeps any hooks you already have,
 | `/fikr:new a habit tracker for students` | Go from an idea to a tested first version |
 | `/fikr:approve` | Approve the plan and start the build |
 | `/fikr:status` | See where the run stands |
+| `/fikr:keep` | Say that a change made to the project during planning is yours |
 | `/fikr:resume` | Continue in a new session, or after it got stuck |
 | `/fikr:stop` | Drop the run and keep its branch and notes |
 
@@ -55,6 +56,8 @@ That is the Claude Code spelling. Codex uses `$fikr-feature`. The others use `/f
 A run belongs to the project, not to the tool. You can plan in one tool, use resume in another, and continue there.
 
 Commit or stash your own changes before you start. Fikr refuses to mix them with its work. Files you have not added to git yet can stay: Fikr leaves them alone, and the checks do not see them. The same goes for files you save there during a run.
+
+You can keep working while Fikr plans. If you change a file, it asks whose change that is. Commit or stash it if git already tracks the file, type `/fikr:keep`, and the plan goes on from there.
 
 ## How a run goes
 
@@ -97,6 +100,19 @@ A check that corrects files, such as a formatter that writes, fails when it chan
 
 What this does not catch: a package that is installed on your computer but not listed in the project. Yarn's Plug'n'Play and compiled Python packages in editable mode may need the last exception.
 
+## When something fails already
+
+A test that failed before the run would stop every commit. If it belongs to the work, the plan fixes it first. If not, the plan can ask you to accept it:
+
+- You see each failure by name before you approve, with the reason why this work leaves it.
+- From then on, only those may fail. A new failure stops the commit, also in the same file or under the same name elsewhere.
+- What fails already is read from the project as it was before the run. So a run cannot break something and call it old.
+- The reviewer must say something about it, and the report repeats it.
+
+Fikr reads the names from the output of Jest, Vitest, Mocha, `node --test`, pytest, `go test`, `cargo test`, ESLint, TypeScript, mypy, Ruff, Flake8 and Pylint. It accepts nothing when it is not certain: when the names do not add up to the number the tool gives, when there is a coverage limit as well, when a tool stopped halfway, or when one check runs several tools. It was tried with 52 new failures in twelve of these tools, hidden among old ones, and let none through.
+
+It cannot see that an old failure got worse. A test that failed for one reason and now fails for another looks the same.
+
 ## Code standards
 
 Every run follows `reference/standards.md`: SOLID design with rules, storage, services and screens kept apart; ACID handling of data; specific, traceable errors; docstrings; and the language's linter. Your project's own written rules win where they differ. The standards apply to code a run adds or changes, not to everything you already have.
@@ -133,7 +149,7 @@ A complete example, a wallet transfer, is in `reference/oracle/`.
 A script and a hook enforce these, so they do not depend on the model remembering them:
 
 - Edits to project files with Claude's edit tools are blocked before approval, and a plan is not accepted if files changed some other way.
-- Claude cannot approve, resume or stop a run. Only you can.
+- Claude cannot approve, resume or stop a run, or say that a change is yours. Only you can.
 - Every run needs a pass from the reviewer, and from the CISO when the change is risky. Only they can record it, only when no task is open, only after writing down what they found, and any code change or skipped task afterwards makes it out of date.
 - A Lean spec you approved, its tests and the way they run cannot change without your approval.
 - The reviewer, the CISO and the other read-only agents cannot use the edit tools on project files. If they change one through the shell, their verdict does not count, because the code is no longer the code that was checked. For the CISO, commands that name a target outside your machine are blocked. The hook cannot see inside a script the CISO writes; there it relies on its instructions.
@@ -205,6 +221,7 @@ Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `no
 | Commands that cannot be undone | `scripts/danger.mjs` |
 | What belongs to a check, and what counts as a weakened test | `scripts/integrity.mjs` |
 | Which files a plan covers, and which kinds are often private | `scripts/scope.mjs` |
+| How failures are read from the output of a tool | `scripts/failures.mjs` |
 | What the clean copy for the checks holds | `scripts/copy.mjs` |
 | What counts as a secret | `scripts/secrets.mjs` |
 | Retry limits, check detection | `scripts/fikr.mjs` |

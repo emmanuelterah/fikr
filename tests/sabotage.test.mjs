@@ -316,7 +316,7 @@ test('a skipped task that is built after all is just a finished task', () => {
   p.ok('commit', '--message', 'two', '--task', 'T2');
   p.ok('review', 'pass', 'fine');
   const report = p.ok('finish');
-  assert.match(report, /- T2 done: Task 2\n/);
+  assert.match(report, /- T2 done: Task 2 \(in \w{7,}\)\n/);
   assert.doesNotMatch(report, /Reason given/);
 });
 

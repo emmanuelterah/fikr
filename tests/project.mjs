@@ -24,6 +24,7 @@ export function project({ git = true, commit = true, pkg = true, home } = {}) {
   const at = (file) => (home ? path.join(home, 'scripts', path.basename(file)) : file);
   const dir = temp('fikr test ');
   const env = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.com' };
+  delete env.NODE_TEST_CONTEXT; // or a project that uses node --test would run nothing inside these tests
   const p = {
     dir,
     write(f, text) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), text); },

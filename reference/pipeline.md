@@ -11,10 +11,11 @@ Run every command as one plain call, exactly in this form, with nothing chained 
 | `start <kind> <short-name> {{WHO}}` | Open a run |
 | `set-check <name> "<command>"`, `drop-check <name>` | Correct the detected checks, while planning |
 | `use <path>`, `leave <path>` | While planning: let the checks read a file that git ignores, such as `.env`, or make an untracked file part of this run |
-| `baseline` | Run the checks before any change |
+| `baseline` | Run the checks on the project as it was before the run, and list by name what fails already |
 | `submit` | Validate plan.md and hand it to the user for approval |
 | `check` | Run all approved checks on a clean copy of what will be committed (give the shell call a 600000 ms timeout) |
-| `commit --message "<message>" --task T1` | Commit, only if checks passed on exactly this code |
+| `commit --message "<message>" --task T1` | Commit, only if checks passed on exactly this code. `--task T1,T2` when one commit finishes both |
+| `done T1 [<commit>]` | Close a task with a commit of this run that was made without `--task` |
 | `extra <path>... "<reason>"` | While building: the work needs these files, although the plan does not name them. The reviewer judges the reason |
 | `leave <path>...` | While building: keep new files that are not part of the work out of every commit, such as a document the user saved in the folder |
 | `not-secret <file:line> "<reason>"` | Clear something that `commit` marked as a likely secret and that is harmless. Look at it first; never clear a real one |
@@ -25,16 +26,17 @@ Run every command as one plain call, exactly in this form, with nothing chained 
 | `standards` | Print the code standards: design, data, errors, docstrings, linting |
 | `status`, `finish` | See the state; close the run |
 
-The user alone can type `/fikr:approve`, `/fikr:resume` and `/fikr:stop`. Only the reviewer agent can record a review, and only the CISO agent (`fikr:ciso`) can record a security verdict.
+The user alone can type `/fikr:approve`, `/fikr:keep`, `/fikr:resume` and `/fikr:stop`. Only the reviewer agent can record a review, and only the CISO agent (`fikr:ciso`) can record a security verdict.
 
 ## Stage 1: plan
 
-No project file changes in this stage. Notes and throwaway scripts go in the run folder's `scratch/`.
+No project file changes in this stage. Notes and throwaway scripts go in the run folder's `scratch/`. If a file changed anyway, `submit` names it: undo what this run did. If the user did it, they commit or stash it when git tracks the file, and type `/fikr:keep`. Never guess whose change it is; ask.
 
 1. **Start** the run. If it refuses, tell the user why in plain words and stop.
 2. **Read the project's own rules** (CLAUDE.md, AGENTS.md, README, CONTRIBUTING). They override your habits. Then run `standards` and plan by it.
 3. **Investigate** with the agents your job names. Give each one a specific question. Launch independent ones together, and wait for all of them before you go on. If agents run in the background, end your turn with one line on what you are waiting for; you continue when they report. The same holds in every stage.
 4. **Settle the checks.** Correct what was detected, make sure one of them runs the language's linter, then run `baseline`, so failures that were already there are known. Leave out checks that need a network service or never exit.
+   A check that fails before any change stops every commit. When it belongs to this work, fix it in T1. When it does not, name the check under "Known failures" with the reason. The user then accepts those failures by name, and anything else that fails still stops the commit. Never drop a check or loosen it for this.
    Checks run on a clean copy: the files a commit would hold, plus installed packages. Ignored files and files that were untracked before the run are not in it. When `baseline` says a check passes only in the project folder, find out what it lacks. Build output: let the check build it first. A file each developer makes, such as `.env`: `use` it. A tool that cannot work in a copy at all: `set-check <name> "<command>" --in-folder`, as the last resort. The user sees each of these with the plan.
 5. **Think about attack early.** If the work touches login, permissions, payments, uploads, personal data, untrusted input or an outside service, launch `fikr:ciso` with your draft approach and the run folder, for threats the plan must handle.
 6. **Ask only what you must**: a question whose answer changes the plan and that the code cannot answer. Ask them together, once. Otherwise choose, and list the choice under Assumptions.
@@ -69,6 +71,7 @@ No project file changes in this stage. Notes and throwaway scripts go in the run
        How the whole thing is proven, beyond the single tasks.
        Lint: none, <reason>   (only if no linter runs)
        Check files: <paths>   (only if the work must change how the checks run)
+       Known failures: <check>, <why this work leaves them>   (only for a check that `baseline` saw fail; one line for each)
 
    Each task is one commit that leaves the project working. Order tasks so the riskiest assumption is tested first. Match size to the job: a small change is one task, and more than eight means the scope should shrink. Tests belong to the task they prove.
    **A commit takes only the files that the plan names.** So look up the real paths, and list every file the task creates, changes or deletes, with `package.json`, settings, workflows and `.env.example` where they apply. Name a folder such as `src/billing/` when you cannot know the names yet; the user sees that everything in it may change. "Files: none" is for a task that touches no file. No need to name: tests, snapshots, lock files, migrations a tool writes, translations next to a named one, existing documentation, and files with the same name beside a named one, such as `Button.module.css`. A document, spreadsheet, archive, database or photo always needs its own name.
@@ -103,7 +106,7 @@ After approval, work without asking until you finish or get stuck. For each task
 1. Launch `fikr:builder` with the run folder, the task id, and anything learned since the plan. For a change of a few lines, make it yourself.
 2. Look at the diff. Does it do what the task says and nothing more, and does it hold to the standards? Send it back to the same builder if not.
 3. Run `check`. It also judges the added lines against the standards. On failure, find the cause first. A file that `check` lists as not in the copy is one that would be missing from the branch. Never weaken, skip or delete a test to make it pass, and never change how a check runs. If `check` says that this happened, undo it, or `reopen` when the plan needs it. When `check` names files that are not in the plan, decide for each as it says. Undo what the task did not need. `extra` is for what the plan overlooked, with a reason that would convince a stranger, not for tidying up along the way. A new file that no agent of this run made belongs to the user: `leave` it, never delete or commit it, and mention it in your final message. When `check` lists changes to tests, look at each: one that is not right goes back to the builder now, not after the review.
-4. `commit`, with a message in the style of the project's history. The reason for a change belongs here, not in the code: a short subject, and a line or two on why if the subject does not say it.
+4. `commit` with the task it finishes, and with a message in the style of the project's history. The reason for a change belongs here, not in the code: a short subject, and a line or two on why if the subject does not say it.
 
 Builders share one working folder, so never run two at once.
 

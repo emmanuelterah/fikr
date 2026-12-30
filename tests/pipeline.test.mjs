@@ -305,7 +305,7 @@ test('install writes every tool, keeps the user\'s own hooks, and removes itself
   const merged = JSON.parse(fs.readFileSync(codexHooks, 'utf8'));
   assert.equal(merged.hooks.PreToolUse.length, 2);
   assert.equal(merged.hooks.UserPromptSubmit.length, 1);
-  assert.equal(files().filter((f) => f.endsWith('SKILL.md')).length, 10 * 4);
+  assert.equal(files().filter((f) => f.endsWith('SKILL.md')).length, 11 * 4);
   assert.match(fs.readFileSync(path.join(home, '.gemini/config/plugins/fikr/agents/fikr-reviewer.md'), 'utf8'), /tools: .*write_file/);
   for (const f of files()) assert.doesNotMatch(fs.readFileSync(f, 'utf8'), /CLAUDE_|\/fikr:|\bfikr:(reviewer|ciso|builder|scout)|\{\{|!`/, f);
   assert.equal(run('--remove', ...all).status, 0);

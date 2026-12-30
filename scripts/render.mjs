@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..').replace(/\\/g, '/');
 export const HARNESSES = ['claude', 'codex', 'antigravity', 'cursor', 'grok', 'opencode', 'other'];
 export const AGENTS = ['scout', 'investigator', 'builder', 'reviewer', 'ciso', 'auditor', 'spec-writer'];
-export const SKILLS = ['feature', 'fix', 'audit', 'security', 'verified', 'new', 'approve', 'status', 'resume', 'stop'];
+export const SKILLS = ['feature', 'fix', 'audit', 'security', 'verified', 'new', 'approve', 'status', 'keep', 'resume', 'stop'];
 
 /** Command and agent names as this tool spells them. */
 export function names(text, harness) {
@@ -32,7 +32,7 @@ export function skill(name, harness, args = 'the text the user wrote along with 
   const text = root(body)
     .replace(/ --session \$\{CLAUDE_SESSION_ID\}/g, ` --harness ${harness}`)
     .replace(/^Session id for `start`:.*\n?/m, '')
-    .replace(/^!`(.*?)( guide| status now| stop now)?`$/gm, (_, cmd, tail = '') => {
+    .replace(/^!`(.*?)( guide| status now| keep now| stop now)?`$/gm, (_, cmd, tail = '') => {
       const line = `${cmd}${tail.replace(' now', '')}${/--harness/.test(cmd) ? '' : ` --harness ${harness}`}`;
       return tail === ' guide'
         ? `Before anything else, run this command. It prints the pipeline rules; follow them exactly.\n\n    ${line}`
