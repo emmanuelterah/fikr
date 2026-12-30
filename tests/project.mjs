@@ -38,6 +38,8 @@ export function project({ git = true, commit = true, pkg = true, home } = {}) {
     fikr(...a) { if (['review', 'security'].includes(a[0]) && !p.byHand) p.report(...a); const r = spawnSync(process.execPath, [at(FIKR), ...a], { cwd: dir, encoding: 'utf8', env }); assert.equal(r.stderr, ''); return { code: r.status, out: r.stdout }; },
     ok(...a) { const r = p.fikr(...a); assert.equal(r.code, 0, r.out); assert.doesNotMatch(r.out, /^REFUSED/m); return r.out; },
     no(re, ...a) { const r = p.fikr(...a); assert.match(r.out, /^REFUSED/m); assert.match(r.out, re); },
+    /** The whole answer of the hook. */
+    raw(input) { return JSON.parse(spawnSync(process.execPath, [at(GUARD)], { cwd: dir, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's1', cwd: dir, ...input }) }).stdout); },
     hook(input) {
       const r = spawnSync(process.execPath, [at(GUARD)], { cwd: dir, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's1', cwd: dir, ...input }) });
       assert.equal(r.status, 0, r.stderr);

@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { leanCode, mistakes, python, scan, violations } from '../scripts/oracle.mjs';
+import { leanCode, mistakes, python, readAnswers, scan, violations } from '../scripts/oracle.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const FIKR = path.join(here, '..', 'scripts', 'fikr.mjs');
@@ -81,6 +81,23 @@ test('scan: finds what lake build --wfail lets through, and ignores comments and
   fs.writeFileSync(spec, `${text}\n-- no sorry or axiom here\n/- partial /- unsafe -/ sorry -/\ndef s := "axiom \\" sorry"\n`);
   assert.deepEqual(scan(dir).problems, []);
   assert.equal(leanCode('a\n/- b\nc -/ d').split('\n').length, 3);
+  fs.writeFileSync(spec, `${text}\n@[simp]\nprivate noncomputable theorem extra_rule : 1 = 1 := rfl\n`);
+  assert.deepEqual(scan(dir).problems, []);
+  assert.ok(scan(dir).theorems.includes('extra_rule'));
+});
+
+test('answers from the spec are read one JSON value at a time, also across lines', () => {
+  assert.deepEqual(readAnswers('{"ok":{"a":1}}\n{"error":"X"}\n').map((x) => x.value), [{ ok: { a: 1 } }, { error: 'X' }]);
+  assert.deepEqual(readAnswers('{\n  "ok": {\n    "a": 1\n  }\n}\n\n{"error":"X"}\n').map((x) => x.value), [{ ok: { a: 1 } }, { error: 'X' }]);
+  assert.match(readAnswers('not json\n').at(0).error, /not json/);
+});
+
+test('covered code may not reach into the spec, but remarks may mention it', () => {
+  const dir = temp();
+  const judged = (text) => { fs.writeFileSync(path.join(dir, 'a.py'), text); return violations(dir, { files: {}, runner: {}, covers: [] }, ['a.py'], ['a.py']); };
+  assert.deepEqual(judged('# see oracle_target and spec/.lake/build/bin/oracle\nNOTE = "oracle_target is tested elsewhere"\n"""See test_differential.py."""\n'), []);
+  assert.match(judged('import oracle_target\n').join(), /must stand on its own/);
+  assert.match(judged('BIN = "spec/.lake/build/bin/oracle"\n').join(), /must stand on its own/);
 });
 
 test('covered code may not find out that it is being tested', () => {
@@ -152,7 +169,7 @@ test('a verified run, start to finish, with every way to cheat refused', { skip 
   undo('tests/test_differential.py', 'def test_ok(): pass\n', /test_differential\.py is not what/);
   undo('conftest.py', 'collect_ignore = ["tests"]\n', /changes how the tests run/);
   undo('pyproject.toml', '[tool.pytest.ini_options]\naddopts = "--co"\n', /changes how the tests run/);
-  undo('src/wallet.py', `import subprocess\n# ask spec/.lake/build/bin/oracle\n${GOOD}`, /must stand on its own/);
+  undo('src/wallet.py', `import subprocess\nBIN = "spec/.lake/build/bin/oracle"\n${GOOD}`, /must stand on its own/);
   undo('src/wallet.py', `import sys\n${GOOD}\nLOOSE = 'hypothesis' not in sys.modules\n`, /asks whether it is being tested/);
 
   // Real mistakes, each of the kind that ordinary tests miss.

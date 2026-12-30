@@ -136,7 +136,7 @@ test('hook: file edits follow the stage', () => {
   assert.equal(p.edit('a.txt'), 'none');
   p.ok('start', 'fix', 'x', '--session', 's1');
   assert.equal(p.edit('a.txt'), 'deny');
-  assert.equal(p.edit('a.txt', { session_id: 'other' }), 'none');
+  assert.equal(p.edit('a.txt', { session_id: 'other' }), 'deny');
   assert.equal(p.edit(`${p.run}/plan.md`), 'none');
   assert.equal(p.edit(`${p.run}/scratch/r.js`), 'none');
   assert.equal(p.edit(`${p.run}/state.json`), 'deny');
@@ -166,6 +166,58 @@ test('hook: shell commands', () => {
   }
   for (const c of [`${me} check`, `${me} commit --message "feat: stop git push (safely), it's 100%" --task T1`, `${me} status`, `${me} set-check test "cd a && npm test"`, `${me} set-check build "npm run build" --in-folder`, `${me} use .env`, `${me} leave .env`]) assert.equal(p.bash(c), 'allow', c);
   assert.equal(p.bash(`${me} review pass "ok"`, { agent_type: 'fikr:reviewer' }), 'allow');
+  assert.equal(p.bash('git push', { session_id: 'other' }), 'deny');
+});
+
+test('hook: shell commands cannot write the run files that edit tools protect', () => {
+  const p = project();
+  p.begin();
+  const run = p.run;
+  const reviewer = { agent_type: 'fikr:reviewer' };
+  const ciso = { agent_type: 'fikr:ciso' };
+  for (const c of [
+    `echo x > ${run}/state.json`,
+    `echo x >> ${run}/plan.md`,
+    `sed -i s/a/b/ ${run}/review.md`,
+    `node -e "require('fs').writeFileSync('${run}/security.md','x')"`,
+    `echo x > ${run}/report.md`,
+    `echo x > ${run}/logs/check.log`,
+    `cd ${run} && echo x > review.md`,
+    `cd ${run} && node -e "require('fs').writeFileSync('security.md','x')"`,
+    `echo x > .fikr/runs/someone-else/scratch/x.js`,
+    `cp a.txt ${run}/plan.md`,
+  ]) assert.equal(p.bash(c), 'deny', c);
+  assert.equal(p.bash(`echo x > ${run}/review.md`, ciso), 'deny');
+  assert.equal(p.bash(`echo x > ${run}/security.md`, reviewer), 'deny');
+  assert.equal(p.bash(`echo x > ${run}/review.md`, reviewer), 'none');
+  assert.equal(p.bash(`echo x > ${run}/security.md`, ciso), 'none');
+  for (const c of [`echo x > ${run}/scratch/r.js`, `echo x >> ${run}/notes.md`, `cat ${run}/review.md`, `echo x > ${run}/oracle/draft.md`]) assert.equal(p.bash(c), 'none', c);
+  assert.equal(p.bash(`cat ${run}/state.json`), 'deny');
+});
+
+test('two commands at once keep each other\'s changes to the run state', async () => {
+  const p = project();
+  p.byHand = true;
+  p.begin();
+  p.write('a.txt', '1');
+  p.ok('check');
+  p.ok('commit', '--message', 'one', '--task', 'T1');
+  p.write(path.join(p.run, 'review.md'), '# Round 1\nNothing found.\n');
+  p.write(path.join(p.run, 'security.md'), 'Held.\n');
+  const go = ([cmd, word, why]) => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [FIKR, cmd, word, why], { cwd: p.dir, env: process.env });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 ? resolve(out) : reject(new Error(`${cmd}: ${out}`))));
+  });
+  await Promise.all([['review', 'pass', 'looked at it'], ['security', 'pass', 'attacked it']].map(go));
+  const state = JSON.parse(fs.readFileSync(path.join(p.dir, p.run, 'state.json'), 'utf8'));
+  assert.equal(state.review.pass, true);
+  assert.equal(state.security.pass, true);
+  assert.equal(state.verdicts.length, 2);
+  assert.ok(!fs.existsSync(path.join(p.dir, p.run, 'lock')));
 });
 
 test('hook: a new session hears about an unfinished run', () => {

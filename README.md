@@ -138,7 +138,7 @@ For logic that must be right, such as money, limits, permissions or order states
 3. You approve the examples in plain language. You do not need to read Lean.
 4. The spec and tests are committed to `spec/` and `tests/` and locked by fingerprint. The lock stays with the project, so later runs keep to it too.
 5. The code is compared with the spec on about 9,000 generated inputs before every commit.
-6. At the end, Fikr plants up to 24 small mistakes in a throwaway copy and counts how many the tests catch. The missed ones are in the report.
+6. At the end, Fikr plants up to 24 small mistakes in a throwaway copy and counts how many the tests catch. The missed ones are in the report. The run cannot finish if the tests miss more than one in five, or if fewer than five were tried although there were more to try.
 
 What this means: the code agrees with rules you approved on everything that was tried. It is strong evidence, not proof. If a rule is wrong, the code will follow the wrong rule. It says nothing about databases, networks or two requests at the same time.
 
@@ -148,7 +148,7 @@ A complete example, a wallet transfer, is in `reference/oracle/`.
 
 A script and a hook enforce these, so they do not depend on the model remembering them:
 
-- Edits to project files with Claude's edit tools are blocked before approval, and a plan is not accepted if files changed some other way.
+- Edits to project files with Claude's edit tools are blocked before approval, and a plan is not accepted if files changed some other way. Tool calls and shell writes to a run's records are held to the same gates from every session, not only the session that started the run. So a run you forgot blocks edits in that project until you type `/fikr:stop`, and the message says so.
 - Claude cannot approve, resume or stop a run, or say that a change is yours. Only you can.
 - Every run needs a pass from the reviewer, and from the CISO when the change is risky. Only they can record it, only when no task is open, only after writing down what they found, and any code change or skipped task afterwards makes it out of date.
 - A Lean spec you approved, its tests and the way they run cannot change without your approval.
@@ -165,7 +165,7 @@ Before each commit, a script reads every added line and the name of every new fi
 - **Certain ones** cannot be committed at all: a live Stripe key, a GitHub token, a private key. Their format can be nothing else.
 - **Likely ones** can turn out to be harmless: a password-like value, a test key, anything in a test file. The agent can clear one with a reason, Claude Code asks you first unless you turned its questions off, and the reviewer and the final report show it again.
 
-If you have [gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or later installed, Fikr uses it as well, with your project's own rules for it.
+If you have [gitleaks](https://github.com/gitleaks/gitleaks) 8.19 or later installed, Fikr uses it as well, with your project's own rules for it. If gitleaks is installed but fails or gives no readable answer, the commit is refused rather than falling back silently.
 
 A secret without a known format, such as a password that is an ordinary word, can still slip through. And what was committed before Fikr came is not searched.
 
@@ -187,12 +187,12 @@ How much of this the hook can enforce depends on the tool:
 | Checks, review and security needed to commit and finish | Yes | Yes | Yes | Yes |
 | Files changed before approval are caught | Yes | Yes | Yes | When the plan is submitted |
 | Only you can approve | Yes | Yes | Yes | By instruction |
-| Only the right agent can give a verdict | Yes | Any separate agent | By instruction | By instruction |
+| Only the right agent can give a verdict | Yes, with OpenCode's agent inferred | Any separate agent | By instruction | By instruction |
 | Pushes and risky git commands blocked | Yes | Yes | Yes | By instruction |
 | Changed checks, weakened tests, changed records and files outside the plan are caught | Yes | Yes | Yes | Yes |
 | What cannot be undone | You are asked in Claude Code, refused in the others | Refused | Refused | By instruction |
 
-The first row and the one about changed checks live in the script, so they hold wherever the commands run. When the hook is not running, for example because Codex has not been told to trust it, Fikr says so when it shows you the plan.
+The first row and the one about changed checks live in the script, so they hold wherever the commands run. When the hook is not running, for example because Codex has not been told to trust it, Fikr says so when it shows you the plan. In OpenCode the hook infers the calling agent from the latest message in that session; it stops mix-ups, but it is not an authenticated identity. Cursor does not reliably say which agent is calling, so its verdict restriction is only by instruction.
 
 If the hook cannot start at all, for example because Node.js is missing, Claude Code lets the command through. From version 2.1.295 on, `"onFailure": "block"` in `hooks/hooks.json` changes that. It is off, because it would then block every command in every project.
 

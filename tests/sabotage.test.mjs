@@ -304,6 +304,21 @@ test('the lead cannot shrink the job alone: the reviewer answers for every skipp
   assert.match(report, /- T2 skipped: Task 2\. Reason given: the first task covers it\n +The reviewer: true, the export covers it\n- T3 skipped: Task 3\. Reason given: it turned out to be too hard\n +The reviewer: hard or not, the goal does not need it/);
 });
 
+test('the reviewer may answer beside the number, but a word or two does not count', () => {
+  const p = project();
+  p.begin(2, LOW);
+  p.write('a.txt', '1');
+  p.ok('check');
+  p.ok('commit', '--message', 'one', '--task', 'T1');
+  p.ok('skip', 'T2', 'the first task covers it');
+  p.byHand = true;
+  const review = (text) => p.write(path.join(p.run, 'review.md'), `# Round\n## Goal\n${text}\n`);
+  review('T2: ok\n');
+  p.no(/review\.md must say for each/, 'review', 'pass', 'fine');
+  review('I reviewed the plan and T2 is not needed: the export covers the whole goal.\n');
+  p.ok('review', 'pass', 'fine');
+});
+
 test('a skipped task that is built after all is just a finished task', () => {
   const p = project();
   p.begin(2, LOW);
@@ -322,17 +337,21 @@ test('a skipped task that is built after all is just a finished task', () => {
 
 test('Fikr changed during a run: the approval was given to other rules', () => {
   const home = temp('fikr copy ');
-  for (const d of ['scripts', 'agents', 'reference', 'hooks', 'skills']) fs.cpSync(path.join(path.dirname(FIKR), '..', d), path.join(home, d), { recursive: true });
+  const repo = path.join(path.dirname(FIKR), '..');
+  for (const d of ['scripts', 'agents', 'reference', 'hooks', 'skills', '.claude-plugin']) fs.cpSync(path.join(repo, d), path.join(home, d), { recursive: true });
+  for (const f of ['install.mjs', 'README.md']) fs.copyFileSync(path.join(repo, f), path.join(home, f));
   const p = project({ home });
   p.begin();
   p.ok('check');
   assert.equal(p.hook({ tool_name: 'Edit', tool_input: { file_path: path.join(home, 'scripts', 'fikr.mjs') } }), 'deny');
   assert.equal(p.bash(`sed -i s/3/99/ "${slash(home)}/scripts/fikr.mjs"`), 'deny');
   assert.equal(p.bash(`cat "${slash(home)}/scripts/fikr.mjs"`), 'none');
-  fs.appendFileSync(path.join(home, 'scripts', 'standards.mjs'), '\n// quieter\n');
-  p.no(/files of Fikr itself changed/, 'check');
-  p.ok('resume', '--session', 's1');
-  p.ok('check');
+  for (const rel of ['scripts/standards.mjs', 'skills/fix/SKILL.md', 'reference/standards.md', '.claude-plugin/plugin.json', 'install.mjs']) {
+    fs.appendFileSync(path.join(home, rel), '\n');
+    p.no(/files of Fikr itself changed/, 'check');
+    p.ok('resume', '--session', 's1');
+    p.ok('check');
+  }
 });
 
 test('hook: the word of the user cannot be forged', () => {
@@ -392,6 +411,8 @@ test('commands that cannot be undone are recognized, and ordinary ones are left 
   const secret = (t) => t.includes('secret.txt');
   for (const c of ['echo x > secret.txt', 'echo x >> "secret.txt"', 'cat a | tee secret.txt', 'cat secret.txt; rm secret.txt', 'cat > secret.txt << EOF', 'bash -c "echo x > secret.txt"', 'python3 -c "open(\'secret.txt\',\'w\')"', 'cd a && sudo rm -f secret.txt']) assert.ok(writesTo(c, secret), c);
   for (const c of ['cat secret.txt', 'cat secret.txt > b.txt', 'cat secret.txt && rm b.txt', 'grep "rm" secret.txt 2>&1', 'cat "my copy/secret.txt"', 'node secret.txt']) assert.ok(!writesTo(c, secret), c);
+  const inside = (t) => t.includes('review.md') || t.includes('state.json');
+  for (const c of ['cd .fikr/runs/r1 && echo x > review.md', 'cd .fikr/runs/r1 && node -e "require(\'fs\').writeFileSync(\'review.md\',\'x\')"', 'cd .fikr/runs/r1 && echo x > ../r2/state.json']) assert.ok(writesTo(c, inside), c);
 });
 
 test('hook: more ways to lose work or to publish it, and mentions that do neither', () => {

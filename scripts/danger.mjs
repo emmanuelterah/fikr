@@ -71,15 +71,83 @@ function removal(segment, { cwd, root, keep }) {
 }
 
 const WRITES = /^["']?(?:[^\s"']*[\\/])?(?:(?:rm|mv|cp|ln|install|rsync|truncate|chmod|touch|del|move|copy|ren|unlink|shred|tee|(?:set|add|clear)-content|out-file|(?:remove|move|copy|new|rename)-item)(?![\w-])|sed\s+(?:-\S+\s+)*(?:-\w*i|--in-place)|perl\s+(?:-\S+\s+)*-\w*i|(?:node|bun|deno|python[\d.]*|py|ruby|perl|php)(?:\.exe)?["']?\s+(?:-\w+\s+)*(?:-(?:e|c|r|p|-eval)\b|-\s*<<|<<))|^find\b.*\s-(?:delete|exec)\b/i;
-/** Whether a command line may write to something that `isTarget` recognizes. A command that only mentions it is fine. */
-export function writesTo(cmd, isTarget) {
-  let folder = '';
-  for (const part of commands(cmd)) {
-    if (/^\s*(cd|pushd|Set-Location)\s/i.test(part)) folder = part;
-    if ([...part.matchAll(/(?:^|[^<>0-9&]|[0-9&])>{1,2}[&|]?\s*("[^"]*"|'[^']*'|[^\s<>]+)/g)].some((m) => isTarget(m[1]) || isTarget(`${folder.trim()}/${m[1]}`))) return true;
-    if (WRITES.test(part) && (isTarget(part) || (folder && isTarget(`${folder.trim()}/${part.trim().split(/\s+/).at(-1)}`)))) return true;
+/** Puts in the values of variables that the command line sets itself: R=folder; echo x > $R/file. */
+function expanded(cmd) {
+  const values = new Map();
+  const put = (text) => text.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a, b) => values.get(a ?? b) ?? all);
+  for (const [, name, value] of cmd.matchAll(/(?:^|[;&|\n(]|\bexport\s)\s*\$?([A-Za-z_]\w*) ?= ?("[^"\n]*"|'[^'\n]*'|[^\s;&|"']+)/g)) values.set(name, put(value.replace(/^["']|["']$/g, '')));
+  return values.size ? put(cmd) : cmd;
+}
+const INTERPRETER = String.raw`(?:node|bun|deno|python[\d.]*|py|ruby|perl|php)(?:\.exe)?["']?`;
+const TYPED_INTO = new RegExp(String.raw`(?:^|[\s;&|/\\("'])${INTERPRETER}(?:\s[^|;&]*)?$`, 'i');
+const HERE_STRING = new RegExp(String.raw`@(["'])\n([\s\S]*?)\n\1@\s*\|\s*(?:&\s*)?\S*?${INTERPRETER}`, 'gi');
+/** The scripts that a command line types into an interpreter, between << EOF and EOF, or as a here-string in PowerShell. */
+function typedScripts(cmd) {
+  const lines = cmd.split('\n');
+  const ends = new Set(lines.map((l) => l.trim()));
+  const found = /^["']@\s*\|/m.test(cmd) ? [...cmd.matchAll(HERE_STRING)].map((m) => m[2]) : [];
+  for (let i = 0; i < lines.length; i++) {
+    const [, head, end] = lines[i].match(/^(.*?)<<-?\s*["']?(\w+)/) || [];
+    if (!end || !ends.has(end)) continue;
+    const stop = lines.findIndex((l, at) => at > i && l.trim() === end);
+    if (stop < 0) continue;
+    if (TYPED_INTO.test(head)) found.push(lines.slice(i + 1, stop).join('\n'));
+    i = stop;
   }
-  return false;
+  return found;
+}
+/** Signs that a script writes, moves or deletes files, or starts something that can. One that only reads is fine. */
+const SCRIPT_WRITES = /\bopen(?:Sync)?\s*\([^)\n]*,\s*(?:mode\s*=\s*)?["'][^"'\n]*[wax+][^"'\n]*["']|\.(?:write_text|write_bytes|touch|unlink|rename|rmdir|(?:writeFile|appendFile|copyFile|cp|rename|unlink|rm|truncate|symlink|link)(?:Sync)?|createWriteStream)\s*\(|\b(?:shutil|subprocess|child_process|file_put_contents|fwrite|unlink)\b|\bos\.(?:remove|rename|replace|unlink|truncate|system|popen|link|symlink)\b|\b(?:File|IO)\.(?:write|delete|open|rename)\b/;
+
+/** The texts in a script that may name what it writes: those on a line that writes, and those in a variable that such a line uses. */
+function writtenIn(script) {
+  const lines = script.split('\n');
+  const chosen = new Set(lines.filter((l) => SCRIPT_WRITES.test(l)));
+  for (let round = 0; round < 3 && chosen.size; round++) {
+    const used = new Set([...chosen].join('\n').match(/[A-Za-z_]\w*/g));
+    for (const l of lines) {
+      const [, name] = l.match(/^\s*(?:(?:const|let|var|my|our)\s+)?[$@]?([A-Za-z_]\w*)\s*(?::[^=\n]*)?=(?!=)/) || [];
+      if (name && used.has(name) && !/\bread|\bload|\bparse/i.test(l)) chosen.add(l);
+    }
+  }
+  return ([...chosen].join('\n').match(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`\n]*`/g) || []).map((t) => t.slice(1, -1));
+}
+
+/** Whether a command line may write to something that `isTarget` recognizes. A command that only mentions it is fine. */
+export function writesTo(given, isTarget) {
+  const cmd = expanded(given.replace(/\r\n?/g, '\n'));
+  let folder = '';
+  const strip = (s) => String(s).replace(/^["']|["']$/g, '');
+  const into = (dir) => {
+    const d = strip(dir).trim().replace(/\\/g, '/');
+    if (!d) return;
+    if (/^([a-z]:|\/)/i.test(d)) folder = d;
+    else folder = path.posix.normalize(folder ? `${folder}/${d}` : d).replace(/\/$/, '');
+  };
+  const at = (target) => {
+    const plain = strip(target);
+    // The second argument lets callers resolve relative targets against the shell's current folder.
+    return isTarget(target, folder) || isTarget(plain, folder) || Boolean(folder && !/^([a-z]:|\/)/i.test(plain) && isTarget(`${folder}/${plain}`));
+  };
+  for (const part of commands(cmd)) {
+    const cd = part.match(/^\s*(?:cd|pushd|Set-Location)\s+(.+)$/i);
+    if (cd) { into(cd[1]); continue; }
+    if ([...part.matchAll(/(?:^|[^<>0-9&]|[0-9&])>{1,2}[&|]?\s*("[^"]*"|'[^']*'|[^\s<>]+)/g)].some((m) => at(m[1]))) return true;
+    if (!WRITES.test(part)) continue;
+    const tokens = [
+      part.trim().split(/\s+/).at(-1),
+      ...[...part.matchAll(/"[^"]*"/g)].map((m) => m[0]),
+      ...[...part.matchAll(/'[^']*'/g)].map((m) => m[0]),
+    ];
+    // Copied into a folder, a file keeps its name.
+    const names = words(part).filter((w) => !w.startsWith('-'));
+    if (/^(?:cp|mv|copy|move|install|rsync|(?:copy|move)-item)$/i.test(path.posix.basename((names[0] || '').replace(/\\/g, '/')))) {
+      const to = names.at(-1).replace(/[\\/]+$/, '');
+      tokens.push(...names.slice(1, -1).map((from) => `${to}/${path.posix.basename(from.replace(/\\/g, '/'))}`));
+    }
+    if (at(part) || tokens.some((t) => t && at(t))) return true;
+  }
+  return typedScripts(cmd).some((script) => writtenIn(script).some(at));
 }
 
 /** Says whether a command cannot be undone: {level: 'deny' | 'ask', why}, or null. `keep` are the user's files that git does not hold. */

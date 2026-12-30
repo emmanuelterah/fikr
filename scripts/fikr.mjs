@@ -100,11 +100,21 @@ function keepStill(run, when) {
 }
 
 // --- state ---------------------------------------------------------------
+const PAUSE = new Int32Array(new SharedArrayBuffer(4));
 function save(run) {
   const file = path.join(run.runDir, 'state.json');
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, sealed(run.state));
-  fs.renameSync(tmp, file);
+  // On Windows a rename over a file that another command is reading can fail briefly, so wait and try again.
+  for (let tries = 0; ; tries++) {
+    try { fs.renameSync(tmp, file); return; } catch (e) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(e.code) || tries >= 100) {
+        try { fs.rmSync(tmp, { force: true }); } catch { /* nothing to clean */ }
+        throw e;
+      }
+      Atomics.wait(PAUSE, 0, 0, 20);
+    }
+  }
 }
 function need(stage) {
   const run = findActive(process.cwd());
@@ -118,11 +128,23 @@ function need(stage) {
 const planPath = (run) => path.join(run.runDir, 'plan.md');
 const planHash = (run) => (fs.existsSync(planPath(run)) ? sha(fs.readFileSync(planPath(run), 'utf8').replace(/\r\n/g, '\n')) : null);
 
-/** A hash of Fikr's own rules, or null when the project is Fikr itself and may change them. */
+/** What decides how a run goes. The README and the tests of Fikr may change at any time. */
+const RULES = ['scripts', 'agents', 'reference', 'hooks', 'skills', '.claude-plugin', 'install.mjs'];
+/** What tools and systems leave in a folder, or rebuild when a run uses it. */
+const SELF_SKIP = /(^|\/)(\.git|node_modules|\.fikr|\.lake|__pycache__|\.hypothesis|\.pytest_cache)(\/|$)|(^|\/)(\.DS_Store|Thumbs\.db|desktop\.ini|[^/]*~|\.[^/]*\.sw[a-z])$/i;
+/** A hash of every file that holds the rules of Fikr, or null when the project is Fikr itself and may change them. */
 function ownFiles(root) {
   if (sameOrAbove(path.resolve(ROOT), root) || sameOrAbove(root, path.resolve(ROOT))) return null;
-  const files = ['scripts', 'agents', 'reference', 'hooks'].flatMap((d) => { try { return fs.readdirSync(path.join(ROOT, d)).map((f) => path.join(ROOT, d, f)); } catch { return []; } });
-  return sha(files.filter((f) => fs.statSync(f).isFile()).map((f) => fs.readFileSync(f, 'utf8')).join('\0'));
+  const files = [];
+  const walk = (full) => {
+    const rel = path.relative(ROOT, full).replace(/\\/g, '/');
+    const kind = quietly(() => fs.statSync(full));
+    if (!kind || SELF_SKIP.test(rel)) return;
+    if (kind.isFile()) files.push(`${rel}\0${fs.readFileSync(full, 'utf8')}`);
+    else if (kind.isDirectory()) for (const name of fs.readdirSync(full)) walk(path.join(full, name));
+  };
+  for (const name of RULES) walk(path.join(ROOT, name));
+  return sha(files.sort().join('\0'));
 }
 
 /** Refuses when the run is stuck, or when plan.md is no longer the plan the user approved. */
@@ -133,37 +155,88 @@ function gate(run) {
   return run;
 }
 
-/** Changes the saved state in one step, so that commands running at the same time keep each other's results. */
-function record(change) {
-  const lock = path.join(need('build').runDir, 'lock');
-  const until = Date.now() + 5000; // a lock older than this was left behind by a command that was killed
-  for (let held = false; !held;) {
-    try {
-      fs.mkdirSync(lock);
-      held = true;
-    } catch (e) {
-      if (!['EEXIST', 'EPERM', 'EACCES'].includes(e.code)) throw e;
-      if (Date.now() > until) break;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
-    }
+/** One lock per run folder. A lock whose process is gone is removed; a live one is waited for, never stolen. */
+const HELD = new Set();
+const LOCK_WAIT_MS = 15 * 1000;
+/** Longer than a command keeps the lock. After that its process number belongs to another program, and the command itself was killed. */
+const LOCK_LIMIT_MS = 2 * 60 * 1000;
+const APPROVE_LIMIT_MS = 30 * 60 * 1000; // it may commit the approved spec, with the project's own git hooks
+const quietly = (work) => { try { return work(); } catch { return undefined; } };
+/** Whether the command that made this lock is gone. */
+function abandoned(lock) {
+  const made = quietly(() => fs.statSync(lock).mtimeMs);
+  if (made === undefined) return false;
+  const age = Math.abs(Date.now() - made);
+  const [pid, limit = LOCK_LIMIT_MS] = (quietly(() => fs.readFileSync(path.join(lock, 'owner'), 'utf8')) || '').trim().split(/\s+/).map(Number);
+  if (!pid) return age > 1000;
+  if (age > limit) return true;
+  try { process.kill(pid, 0); return false; } catch (e) { return e.code !== 'EPERM'; }
+}
+/** Removes an abandoned lock. One command at a time does this, or two could each remove what the other has just made. */
+function dropAbandoned(lock) {
+  const turn = `${lock}.turn`;
+  try { fs.mkdirSync(turn); } catch {
+    quietly(() => { if (Date.now() - fs.statSync(turn).mtimeMs > 5000) fs.rmdirSync(turn); });
+    return;
   }
-  try {
-    const run = need('build');
+  const away = `${lock}.gone.${process.pid}`;
+  quietly(() => { if (abandoned(lock)) fs.renameSync(lock, away); });
+  quietly(() => fs.rmSync(away, { recursive: true, force: true }));
+  quietly(() => fs.rmdirSync(turn));
+}
+function withLock(runDir, work, limit = LOCK_LIMIT_MS) {
+  const key = path.resolve(runDir);
+  if (HELD.has(key)) return work();
+  const lock = path.join(runDir, 'lock');
+  // It is made complete under another name first, so that nobody ever sees a lock without its owner.
+  const mine = `${lock}.${process.pid}`;
+  const clear = () => quietly(() => fs.rmSync(mine, { recursive: true, force: true }));
+  clear();
+  try { fs.mkdirSync(mine); } catch (e) { if (e.code === 'ENOENT') refuse(BROKEN.unreadable); throw e; }
+  fs.writeFileSync(path.join(mine, 'owner'), `${process.pid} ${limit}\n`);
+  for (const until = Date.now() + LOCK_WAIT_MS; ;) {
+    try { fs.renameSync(mine, lock); break; } catch (e) {
+      if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) { clear(); throw e; }
+    }
+    if (abandoned(lock)) dropAbandoned(lock);
+    else if (Date.now() > until) {
+      clear();
+      refuse('another Fikr command is changing this run right now. Wait a moment, then try again. If none is running, one was killed, and what it left behind stops counting after two minutes, or half an hour if it was the approval.');
+    }
+    Atomics.wait(PAUSE, 0, 0, 20);
+  }
+  quietly(() => fs.utimesSync(lock, new Date(), new Date()));
+  HELD.add(key);
+  try { return work(); } finally {
+    HELD.delete(key);
+    // Moved away first: removing it in place would leave it empty for a moment, and another command could take it just then.
+    for (let tries = 0; tries < 50; tries++) {
+      try { fs.renameSync(lock, mine); break; } catch (e) { if (e.code === 'ENOENT') break; Atomics.wait(PAUSE, 0, 0, 20); }
+    }
+    clear();
+  }
+}
+/** Changes the saved state in one locked step, reading it fresh under the lock, so simultaneous commands keep each other's results. */
+function update(stage, change) {
+  const first = need(stage);
+  return withLock(first.runDir, () => {
+    const run = need(stage);
     change(run);
     save(run);
     return run;
-  } finally {
-    fs.rmSync(lock, { recursive: true, force: true });
-  }
+  });
 }
+const record = (change) => update('build', change);
 const spend = (root) => fs.rmSync(path.join(root, '.fikr', 'intent'), { force: true });
-const close = (run, stage) => {
-  run.state.stage = stage;
-  run.state.ended = now();
+const close = (run, stage) => withLock(run.runDir, () => {
+  const latest = findActive(run.root);
+  const target = latest && !latest.broken ? latest : run;
+  target.state.stage = stage;
+  target.state.ended = now();
   spend(run.root);
-  save(run);
+  save(target);
   fs.rmSync(path.join(run.root, '.fikr', 'active'), { force: true });
-};
+});
 
 // --- check detection -----------------------------------------------------
 function detect(root) {
@@ -408,8 +481,40 @@ function numbered(state, found) {
   for (const d of found) ids[d.key] ??= `C${Object.keys(ids).length + 1}`;
   return { ids, open: found.map((d) => ({ id: ids[d.key], text: d.text, extra: d.extra })) };
 }
-/** What the reviewer wrote about a doubt or a skipped task, or null. */
-const judged = (report, id) => report.match(new RegExp(`^[\\s#*_|-]*${id}\\b[\\s:.*_|)\u2013\u2014-]*(.*(?:\\n(?!\\s*$|[\\s*_|-]*[CT]\\d|#).*)*)`, 'm'))?.[1].replace(/\s+/g, ' ').trim() || null;
+/** Someone who says that they did not look has not answered. */
+const UNSEEN = /\b(?:I|we)\b[^.;:]{0,20}?\b(?:did not|didn['\u2019]t|could not|couldn['\u2019]t|have not|haven['\u2019]t|was unable to|were unable to|had no time|ran out of time)\b(?!\s+(?:need|have to)\b)[^.;:]{0,40}?\b(?:look|check|review|verif|judg|read|examin|assess|get to)|^\W*(?:not|never)\s+(?:yet\s+)?(?:looked at|checked|reviewed|verified|judged|examined|assessed|read)\b/i;
+/** Whether the reviewer's answer says something about a doubt or a skipped task, not just "ok". */
+function substantial(text) {
+  const plain = (text || '').replace(/[`*_~]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (plain.length < 15 || UNSEEN.test(plain)) return false;
+  const words = plain.match(/[\p{L}\p{N}][\p{L}\p{N}'\u2019-]*/gu) || [];
+  return words.length >= 3 || (/[\u3000-\u9fff\uac00-\ud7af]/.test(plain) && words.length >= 1);
+}
+/** A sentence that gives a reason, and does not only point to another place. */
+const REASON = /:\s|\s[\u2013\u2014-]\s|\b(?:because|since|so|therefore|thanks to)\b/i;
+/**
+ * What the reviewer wrote about a doubt or a skipped task, or null. That is the line that starts with its number, also in a list,
+ * a table or a heading. Without one, it is a sentence that gives a reason and names no other number. A list of numbers answers nothing.
+ */
+function judged(report, id) {
+  const lines = report.replace(/\r\n?/g, '\n').split('\n');
+  const own = `(?<![\\p{L}\\p{N}_./\\\\-])${id}(?![\\p{L}\\p{N}_/\\\\-]|\\.\\w)`;
+  const mark = '[^\\p{L}\\p{N}\\n]{0,20}';
+  const lead = new RegExp(`^${mark}(?:[xX]\\]${mark})?(?:\\d{1,3}[.)]${mark})?(?:[Tt]ask\\s+)?${mark}${own}[^\\p{L}\\p{N}"'\u2018\u201c(]*`, 'u');
+  const numbered = new RegExp(`^${mark}(?:[xX]\\]${mark})?(?:[Tt]ask\\s+)?[CT]\\d+\\b`, 'u');
+  const answers = lines.flatMap((line, at) => {
+    if (!lead.test(line)) return [];
+    const parts = [line.replace(lead, '')];
+    let i = at + 1;
+    if (/^\s*#/.test(line)) while (i < lines.length && !lines[i].trim()) i++;
+    for (; i < lines.length && lines[i].trim() && !/^\s*#/.test(lines[i]) && !numbered.test(lines[i]); i++) parts.push(lines[i]);
+    return [parts.join(' ').replace(/\s*\|\s*$/, '').replace(/\s+/g, ' ').trim()];
+  });
+  if (answers.length) return answers.find(substantial) || answers[0] || null;
+  const sentences = report.replace(/\r\n?/g, '\n').split(/\n\s*\n|\n(?=\s*(?:#|[-*+]\s|\d+[.)]\s))/).flatMap((block) => block.replace(/\s+/g, ' ').split(/(?<=[.!?])\s+/));
+  const beside = new RegExp(own, 'u');
+  return sentences.find((x) => beside.test(x) && !(x.match(/\b[CT]\d+\b/g) || []).some((n) => n !== id) && REASON.test(x) && !/\bsee (?:below|above)\b/i.test(x) && substantial(x))?.trim() || null;
+}
 
 // --- code standards --------------------------------------------------------
 /** Applies the checkable part of reference/standards.md to the lines this run added, committed or not. */
@@ -490,13 +595,17 @@ function leaks(root) {
 function gitleaks(root, found, id) {
   const r = spawnSync('gitleaks', ['git', '--staged', '--no-banner', '--exit-code', '0', '--log-level', 'error', '--report-format', 'json', '--report-path', '-'], { cwd: root, encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 28 });
   if (r.error?.code === 'ENOENT') return [];
-  try {
-    return (JSON.parse(r.stdout) || []).filter((g) => !found.some((f) => f.file === g.File && f.line === g.StartLine))
-      .map((g) => ({ file: g.File, line: g.StartLine, what: `${g.RuleID}, says gitleaks`, sure: false, hint: `${g.Secret.length} characters`, id: id(g.File, g.Secret) }));
-  } catch {
-    say('Note: gitleaks is installed but gave no usable answer, so only the checks of Fikr itself were made. It needs version 8.19 or later.');
-    return [];
+  if (r.error || r.status !== 0) {
+    const why = r.error ? r.error.message : `exit code ${r.status}`;
+    refuse(`gitleaks is installed but could not check the change (${why}), so nothing was committed. Update gitleaks to 8.19 or later, or remove it from PATH to use only Fikr's own scan.`);
   }
+  let answer;
+  try { answer = JSON.parse(r.stdout || '[]'); } catch {
+    refuse('gitleaks is installed but gave no readable answer, so nothing was committed. Update gitleaks to 8.19 or later, or remove it from PATH to use only Fikr\'s own scan.');
+  }
+  if (!Array.isArray(answer)) refuse('gitleaks is installed but gave no readable answer, so nothing was committed. Update gitleaks to 8.19 or later, or remove it from PATH to use only Fikr\'s own scan.');
+  return answer.filter((g) => !found.some((f) => f.file === g.File && f.line === g.StartLine))
+    .map((g) => ({ file: g.File, line: g.StartLine, what: `${g.RuleID}, says gitleaks`, sure: false, hint: `${String(g.Secret || '').length} characters`, id: id(g.File, g.Secret) }));
 }
 const cleared = (state) => Object.values(state.cleared || {}).map((c) => `${c.place}: ${c.what}. Reason: ${c.reason}`);
 const place = (f) => (f.line ? `${f.file}:${f.line}` : f.file);
@@ -508,7 +617,8 @@ function stageSafely(run) {
   for (let i = 0; i < mine.length; i += 100) {
     git(['reset', '-q', '--', ...mine.slice(i, i + 100)], { cwd: root, env: { GIT_LITERAL_PATHSPECS: '1' } });
   }
-  const open = leaks(root).filter((f) => !state.cleared?.[f.id]);
+  let open;
+  try { open = leaks(root).filter((f) => !state.cleared?.[f.id]); } catch (e) { git(['reset', '-q'], { cwd: root }); throw e; }
   if (open.length) {
     git(['reset', '-q'], { cwd: root });
     record(({ state: s }) => { s.leaks = open; });
@@ -553,17 +663,17 @@ function verdict(key, label, args) {
     const todo = s.tasks.filter((t) => t.status === 'todo').map((t) => t.id);
     if (pass && todo.length) refuse(`a pass is about the finished work, and ${todo.join(', ')} ${todo.length === 1 ? 'is' : 'are'} still open. Each task must be built, or skipped with a reason, before the ${label} can pass. A fail can be recorded at any time.`);
     const skipped = key === 'review' && pass ? s.tasks.filter((t) => t.status === 'skipped') : [];
-    const unsaid = skipped.filter((t) => (judged(report, t.id) || '').length < 15);
-    if (unsaid.length) refuse(`these tasks were in the plan the user approved, and were skipped:\n  ${unsaid.map((t) => `${t.id}  ${t.title}. Reason given: ${t.reason}`).join('\n  ')}\nreview.md must say for each whether the goal is met without it, in a line that starts with its number, such as "${unsaid[0].id}: <why the goal is met without it>". If it is not met, that is a blocking finding.`);
-    const silent = key === 'review' ? (s.doubts || []).filter((d) => (judged(report, d.id) || '').length < 15) : [];
-    if (silent.length) refuse(`review.md must say what you make of each of these, in a line that starts with its number, such as "${silent[0].id}: <why it is right, or that it hides something>":\n  ${silent.map((d) => `${d.id}  ${d.text}`).join('\n  ')}\nOne that hides something is a blocking finding.`);
+    const unsaid = skipped.filter((t) => !substantial(judged(report, t.id)));
+    if (unsaid.length) refuse(`these tasks were in the plan the user approved, and were skipped:\n  ${unsaid.map((t) => `${t.id}  ${t.title}. Reason given: ${t.reason}`).join('\n  ')}\nreview.md must say for each whether the goal is met without it, in a line of its own that starts with its number, such as "${unsaid[0].id}: <why the goal is met without it>". If it is not met, that is a blocking finding. To say that you did not look at it is no answer.`);
+    const silent = key === 'review' ? (s.doubts || []).filter((d) => !substantial(judged(report, d.id))) : [];
+    if (silent.length) refuse(`review.md must say what you make of each of these, in a line of its own that starts with its number, such as "${silent[0].id}: <why it is right, or that it hides something>":\n  ${silent.map((d) => `${d.id}  ${d.text}`).join('\n  ')}\nOne that hides something is a blocking finding. To say that you did not look at it is no answer.`);
     const seen = sha(report);
     if (s.reports?.[key] === seen) refuse(`${REPORTS[key]} is still the one from the last ${label}. Write down what this round found first.`);
     s.reports = { ...s.reports, [key]: seen };
     const fails = `${key}Fails`;
     s[key] = { pass, tree, head, at: now(), summary: summary.join(' '), open };
     s.verdicts = [...(s.verdicts || []), { of: key, pass, at: now(), head: head.slice(0, 7), summary: summary.join(' '), open }];
-    if (key === 'review') s.judged = Object.fromEntries([...(s.doubts || []), ...skipped].map((d) => [d.id, judged(report, d.id).slice(0, 400)]));
+    if (key === 'review') s.judged = Object.fromEntries([...(s.doubts || []), ...skipped].map((d) => [d.id, (judged(report, d.id) || '').slice(0, 400)]));
     s[fails] = pass ? 0 : (s[fails] || 0) + 1;
     if (s[fails] >= MAX_REVIEW_FAILS) s.stuck = `The ${label} failed ${MAX_REVIEW_FAILS} times.`;
   });
@@ -638,47 +748,50 @@ const commands = {
   },
 
   'set-check'([name, ...cmd]) {
-    const run = need('plan');
     const inFolder = cmd.at(-1) === '--in-folder' && Boolean(cmd.pop());
     if (!/^[\w-]+$/.test(name || '') || !cmd.length) refuse('usage: set-check <name> "<command>" [--in-folder]');
-    run.state.checks[name] = cmd.join(' ');
-    run.state.inFolder = [...(run.state.inFolder || []).filter((n) => n !== name), ...(inFolder ? [name] : [])];
-    run.state.submitted = null;
-    save(run);
+    const run = update('plan', ({ state }) => {
+      state.checks[name] = cmd.join(' ');
+      state.inFolder = [...(state.inFolder || []).filter((n) => n !== name), ...(inFolder ? [name] : [])];
+      state.submitted = null;
+    });
     say('Checks:', showChecks(run.state));
   },
 
   'drop-check'([name]) {
-    const run = need('plan');
-    if (!(name in run.state.checks)) refuse(`there is no check named ${name}.`);
-    delete run.state.checks[name];
-    run.state.inFolder = (run.state.inFolder || []).filter((n) => n !== name);
-    run.state.submitted = null;
-    save(run);
+    const run = update('plan', ({ state }) => {
+      if (!(name in state.checks)) refuse(`there is no check named ${name}.`);
+      delete state.checks[name];
+      state.inFolder = (state.inFolder || []).filter((n) => n !== name);
+      state.submitted = null;
+    });
     say('Checks:', showChecks(run.state));
   },
 
   /** Lets the checks see a file that git ignores, or makes an untracked file part of the run. The user approves both with the plan. */
   use([file]) {
-    const run = need('plan');
-    const { root, state } = run;
-    const rel = path.relative(root, path.resolve(root, file || '.')).replace(/\\/g, '/');
-    if (!rel || path.isAbsolute(rel) || /^(\.\.|\.git|\.fikr)(\/|$)/.test(rel)) refuse('usage: use <path of a file or folder inside the project>');
-    const there = fs.existsSync(path.join(root, rel));
-    const old = state.preexisting.filter((f) => f === rel || f.startsWith(`${rel}/`));
-    if (old.length) {
-      state.preexisting = state.preexisting.filter((f) => !old.includes(f));
-      state.adopted = [...(state.adopted || []), ...old];
-    } else if (there && git(['check-ignore', '-q', '--', rel], { cwd: root, ok: true }).code !== 0) refuse(`git does not ignore ${rel}, so the checks see it already.`);
-    else state.uses = [...new Set([...(state.uses || []), rel])];
-    state.submitted = null;
-    save(run);
+    let old = [];
+    let rel = '';
+    let there = false;
+    update('plan', (run) => {
+      const { root, state } = run;
+      rel = path.relative(root, path.resolve(root, file || '.')).replace(/\\/g, '/');
+      if (!rel || path.isAbsolute(rel) || /^(\.\.|\.git|\.fikr)(\/|$)/.test(rel)) refuse('usage: use <path of a file or folder inside the project>');
+      there = fs.existsSync(path.join(root, rel));
+      old = state.preexisting.filter((f) => f === rel || f.startsWith(`${rel}/`));
+      if (old.length) {
+        state.preexisting = state.preexisting.filter((f) => !old.includes(f));
+        state.adopted = [...(state.adopted || []), ...old];
+      } else if (there && git(['check-ignore', '-q', '--', rel], { cwd: root, ok: true }).code !== 0) refuse(`git does not ignore ${rel}, so the checks see it already.`);
+      else state.uses = [...new Set([...(state.uses || []), rel])];
+      state.submitted = null;
+    });
     say(old.length ? `Now part of this run, and committed with it: ${old.slice(0, 15).join(', ')}` : `The checks may read ${rel}${there ? '' : ' once it exists'}. It is never committed.`);
   },
 
   /** The user says that what changed during planning is theirs. New files are then left alone, like those from before the run. */
   keep() {
-    const run = need('plan');
+    update('plan', (run) => {
     const { root, state } = run;
     spend(root);
     const { changes } = drift(run);
@@ -694,24 +807,24 @@ const commands = {
     if (!state.branch) state.firstTree = state.startTree;
     else if (committed.length) state.extras = [...(state.extras || []), { files: committed, reason: 'the user changed this during planning, and kept it' }];
     Object.assign(state, { baseline: null, submitted: null });
-    save(run);
     say('The user kept these changes.', ...(fresh.length ? [`Left alone, so no commit takes them and the checks do not see them: ${fresh.join(', ')}. If the work needs one, run "use <path>".`] : []),
       ...(committed.length ? [`Part of the project now: ${committed.join(', ')}. Read them, and see whether the plan still fits.`] : []), 'Then run baseline again, and submit.');
+    });
   },
 
   leave([file, ...others]) {
     const run = need();
     if (run.state.stage === 'build') return leaveOut([file, ...others].filter(Boolean));
-    const { state } = run;
     const rel = path.posix.normalize((file || '').replace(/\\/g, '/')).replace(/\/$/, '');
     const mine = (f) => f === rel || f.startsWith(`${rel}/`);
-    const back = (state.adopted || []).filter(mine);
-    if (!back.length && !state.uses?.some(mine)) refuse(`${rel} is not in use.`);
-    state.preexisting = [...state.preexisting, ...back];
-    state.adopted = (state.adopted || []).filter((f) => !back.includes(f));
-    state.uses = (state.uses || []).filter((f) => !mine(f));
-    state.submitted = null;
-    save(run);
+    update('plan', ({ state }) => {
+      const back = (state.adopted || []).filter(mine);
+      if (!back.length && !state.uses?.some(mine)) refuse(`${rel} is not in use.`);
+      state.preexisting = [...state.preexisting, ...back];
+      state.adopted = (state.adopted || []).filter((f) => !back.includes(f));
+      state.uses = (state.uses || []).filter((f) => !mine(f));
+      state.submitted = null;
+    });
     say(`${rel} is left out again.`);
   },
 
@@ -721,9 +834,10 @@ const commands = {
     keepStill(run, 'during planning');
     const results = runChecks(run, 'baseline');
     keepStill(run, 'while the checks ran');
-    run.state.baseline = results.map(({ name, pass, command, status, text }) => ({ name, pass, command, status, ...(pass ? {} : text ? failures(text, run.root) : { why: 'it ran in the project folder with the work of this run in it, or it rewrites files' }) }));
-    run.state.most = more({}, results);
-    save(run);
+    const baseline = results.map(({ name, pass, command, status, text }) => ({ name, pass, command, status, ...(pass ? {} : text ? failures(text, run.root) : { why: 'it ran in the project folder with the work of this run in it, or it rewrites files' }) }));
+    const most = more({}, results);
+    update('plan', ({ state }) => Object.assign(state, { baseline, most }));
+    Object.assign(run.state, { baseline, most });
     if (!run.state.baseline.length) say('No checks to run.');
     for (const b of run.state.baseline.filter((r) => !r.pass)) {
       say(...(b.names ? [`${b.name} fails before any change, in ${b.names.length} place(s):`, ...b.names.slice(0, 20).map((n) => `  ${n}`), ...(b.names.length > 20 ? [`  and ${b.names.length - 20} more`] : [])]
@@ -733,27 +847,29 @@ const commands = {
   },
 
   'oracle-init'() {
-    const run = need('plan');
-    if (oracle.draftHash(run.runDir)) refuse(`there is a draft already in ${oracle.draftDir(run.runDir)}.`);
-    const { to, own } = oracle.initDraft(run.root, run.runDir);
-    Object.assign(run.state.checks, own ? run.state.oracle?.checks : oracle.defaultChecks());
-    run.state.submitted = null;
-    save(run);
+    let to, own;
+    const run = update('plan', (run) => {
+      if (oracle.draftHash(run.runDir)) refuse(`there is a draft already in ${oracle.draftDir(run.runDir)}.`);
+      ({ to, own } = oracle.initDraft(run.root, run.runDir));
+      Object.assign(run.state.checks, own ? run.state.oracle?.checks : oracle.defaultChecks());
+      run.state.submitted = null;
+    });
     say(`Draft created in ${to}${own ? ', copied from the spec this project already has' : ' from the wallet example. Replace its content, and keep its structure'}.`, 'Checks:', showChecks(run.state));
     if (!oracle.python()) say('No Python with pytest and hypothesis was found. The user needs them: python -m pip install pytest hypothesis');
   },
 
   prove() {
-    const run = need('plan');
+    const run = update('plan', (run) => {
+      if (!oracle.draftHash(run.runDir)) refuse('there is no draft. Use oracle-init first.');
+      run.state.proof = null;
+    });
     const { runDir, state } = run;
-    if (!oracle.draftHash(runDir)) refuse('there is no draft. Use oracle-init first.');
-    state.proof = null;
-    save(run);
     const r = oracle.prove(runDir, state.checks, say);
     if (r.problems.length) refuse(`the draft is not ready:\n  ${r.problems.join('\n  ')}`);
-    state.proof = { draft: oracle.draftHash(runDir), theorems: r.theorems };
-    state.submitted = null;
-    save(run);
+    update('plan', ({ state: fresh }) => {
+      fresh.proof = { draft: oracle.draftHash(runDir), theorems: r.theorems };
+      fresh.submitted = null;
+    });
     say('The draft is ready to submit.');
   },
 
@@ -805,14 +921,9 @@ const commands = {
       if (!/\blake\b.*--wfail/.test(state.checks.spec || '')) refuse('the check named "spec" must run lake build with --wfail.');
       if (!/test_differential/.test(state.checks.oracle || '')) refuse('the check named "oracle" must run tests/test_differential.py.');
     }
-    state.tasks = tasks;
-    state.draft = draft && { hash: draft, covers };
-    state.checkFiles = checkFiles;
-    state.planned = scope.paths;
-    state.known = known;
-    state.risk = { level: level.toLowerCase(), reason: reason.trim() };
-    state.submitted = { at: now(), plan: sha(text) };
-    save(run);
+    const patch = { tasks, draft: draft && { hash: draft, covers }, checkFiles, planned: scope.paths, known, risk: { level: level.toLowerCase(), reason: reason.trim() }, submitted: { at: now(), plan: sha(text) } };
+    Object.assign(state, patch);
+    update('plan', ({ state: fresh }) => Object.assign(fresh, patch));
     say(`Plan accepted with ${tasks.length} task(s).`, 'Checks that will gate every commit:', showChecks(state));
     say(state.risk.level === 'low'
       ? `Risk: low (${state.risk.reason}). Tell the user the CISO will not run unless the finished code turns out to touch something sensitive, and that they can ask for him anyway.`
@@ -848,6 +959,8 @@ const commands = {
   },
 
   approve(args) {
+    const first = need('plan');
+    return withLock(first.runDir, () => {
     const session = who(args);
     const run = need('plan');
     const { root, state } = run;
@@ -897,6 +1010,7 @@ const commands = {
     state.original ??= state.definitions; // the report compares with the first approval, also when later ones changed it
     save(run);
     say(`The user approved the plan. Branch: ${state.branch} (from ${state.baseBranch}).`, `Next: ${nextStep(state)}`);
+    }, APPROVE_LIMIT_MS);
   },
 
   check() {
@@ -1059,11 +1173,10 @@ const commands = {
   },
 
   reopen(args) {
-    const run = need('build');
-    const { state } = run;
-    if (!args.length) refuse('give the reason. The user will see it.');
-    Object.assign(state, { stage: 'plan', submitted: null, startTree: fingerprint(run.root), stuck: null, reopened: args.join(' ') });
-    save(run);
+    const run = update('build', (run) => {
+      if (!args.length) refuse('give the reason. The user will see it.');
+      Object.assign(run.state, { stage: 'plan', submitted: null, startTree: fingerprint(run.root), stuck: null, reopened: args.join(' ') });
+    });
     say(`Back to planning. Revise ${planPath(run)}, submit it, and explain to the user why the approved plan no longer holds.`, 'Keep the ids and titles of finished tasks unchanged.');
   },
 
@@ -1087,12 +1200,13 @@ const commands = {
       if (absent.length) gaps.push(`the spec is meant to cover ${absent.join(', ')}, which does not exist. ${FIX_COVERS}`);
       else if (state.mistakes?.tree !== tree) gaps.push('the tests have not been tried against planted mistakes on the final code. Run mistakes');
       else if (!state.mistakes.tried) gaps.push(`no mistake could be planted in the covered files, so nothing shows that the tests watch them. ${FIX_COVERS}`);
-      else if (state.mistakes.caught * 2 < state.mistakes.tried) gaps.push(`the tests caught only ${state.mistakes.caught} of ${state.mistakes.tried} planted mistakes, which is too few to rely on. Reopen and strengthen them, or cover the right files`);
+      else if (state.mistakes.tried < Math.min(5, state.mistakes.available ?? state.mistakes.tried)) gaps.push(`only ${state.mistakes.tried} of ${state.mistakes.available} possible planted mistakes were tried, which is too few to rely on. Run mistakes again when more time is available`);
+      else if (state.mistakes.caught * 5 < state.mistakes.tried * 4) gaps.push(`the tests caught only ${state.mistakes.caught} of ${state.mistakes.tried} planted mistakes, which is too few to rely on. Reopen and strengthen them, or cover the right files`);
     }
     const tested = state.security?.pass && state.security.tree === tree;
     const why = cisoReasons(run);
     state.ciso = why;
-    save(run);
+    update('build', ({ state: fresh }) => { fresh.ciso = why; });
     if (why.length && !tested) gaps.push(`the CISO has not passed the final code. He is needed because ${why.join('; ')}`);
     if (gaps.length) refuse(`not finished:\n  - ${gaps.join('\n  - ')}`);
     const log = git(['log', '--reverse', '--format=- %h %s', `${state.base}..HEAD`], { cwd: root }).out || '- (none)';
@@ -1137,29 +1251,40 @@ const commands = {
 
   resume(args) {
     const session = who(args);
-    const run = findActive(process.cwd()) || need();
-    if (run.broken === 'unreadable') refuse(BROKEN.unreadable);
-    if (run.broken) {
-      Object.assign(run.state, { stage: 'plan', submitted: null, startTree: fingerprint(run.root), check: null, review: null, security: null, mistakes: null });
-      say('The records of this run were not as Fikr left them, so its approval and its verdicts no longer count. Compare plan.md and the list below with the commits, tell the user what does not fit, and submit the plan again for their approval.');
-    }
-    if (run.state.self) run.state.self = ownFiles(run.root);
-    spend(run.root);
-    if (run.state.stuck) Object.assign(run.state, { stuck: null, checkFails: 0, reviewFails: 0, securityFails: 0 });
-    Object.assign(run.state, { session, harness });
-    save(run);
+    const first = findActive(process.cwd()) || need();
+    if (first.broken === 'unreadable') refuse(BROKEN.unreadable);
+    withLock(first.runDir, () => {
+      const run = findActive(process.cwd()) || need();
+      if (run.broken === 'unreadable') refuse(BROKEN.unreadable);
+      if (run.broken) {
+        Object.assign(run.state, { stage: 'plan', submitted: null, startTree: fingerprint(run.root), check: null, review: null, security: null, mistakes: null });
+        say('The records of this run were not as Fikr left them, so its approval and its verdicts no longer count. Compare plan.md and the list below with the commits, tell the user what does not fit, and submit the plan again for their approval.');
+      }
+      if (run.state.self) run.state.self = ownFiles(run.root);
+      spend(run.root);
+      if (run.state.stuck) Object.assign(run.state, { stuck: null, checkFails: 0, reviewFails: 0, securityFails: 0 });
+      Object.assign(run.state, { session, harness });
+      save(run);
+    });
     commands.status();
   },
 
   stop() {
-    const run = findActive(process.cwd()) || need();
-    if (run.broken === 'unreadable') {
-      fs.rmSync(path.join(run.root, '.fikr', 'active'), { force: true });
-      return say(`Stopped. The state of run ${run.id || '(unknown)'} could not be read. What is left of it stays in ${run.runDir}, and its branch and changes are untouched.`);
+    const first = findActive(process.cwd()) || need();
+    if (first.broken === 'unreadable') {
+      fs.rmSync(path.join(first.root, '.fikr', 'active'), { force: true });
+      return say(`Stopped. The state of run ${first.id || '(unknown)'} could not be read. What is left of it stays in ${first.runDir}, and its branch and changes are untouched.`);
     }
-    const where = run.state.branch ? `Its branch ${run.state.branch} and any uncommitted changes are untouched.` : 'No project files were changed by it.';
-    close(run, 'stopped');
-    say(`Run ${run.id} stopped. ${where} Its notes stay in ${run.runDir}.`);
+    withLock(first.runDir, () => {
+      const run = findActive(process.cwd()) || need();
+      if (run.broken === 'unreadable') {
+        fs.rmSync(path.join(run.root, '.fikr', 'active'), { force: true });
+        return say(`Stopped. The state of run ${run.id || '(unknown)'} could not be read. What is left of it stays in ${run.runDir}, and its branch and changes are untouched.`);
+      }
+      const where = run.state.branch ? `Its branch ${run.state.branch} and any uncommitted changes are untouched.` : 'No project files were changed by it.';
+      close(run, 'stopped');
+      say(`Run ${run.id} stopped. ${where} Its notes stay in ${run.runDir}.`);
+    });
   },
 
   status() {

@@ -49,7 +49,10 @@ const end = (out) => {
   if (out || harness === 'antigravity' || harness === 'cursor') process.stdout.write(typeof out === 'string' ? out : JSON.stringify(out || {}));
   process.exit(0);
 };
-const deny = (why) => end(answer('deny', why));
+/** Every session in the project keeps to the rules of an open run, so one that did not start it is told where they come from. */
+const elsewhere = () => (harness === 'claude' && active?.state.session && active.state.session !== input.session
+  ? ` This is because of the Fikr run ${active.id}, which was started in another session. Its rules hold in the whole project while it is open. If the user has forgotten it, they can type /fikr:stop.` : '');
+const deny = (why) => end(answer('deny', `${why}${elsewhere()}`));
 
 /** The command the user typed, if their message starts with one: /fikr:approve, $fikr-approve, [$fikr-approve](...). */
 const typed = (text) => String(text || '').replace(/<[^<>\n]{1,80}>/g, ' ').match(/^\s*\[?[/$@]?fikr[:-](approve|stop|resume|keep)\b/i)?.[1].toLowerCase();
@@ -155,7 +158,7 @@ const CONTROLS = /(^|[\\/"'\s=])(\.claude[\\/]+(settings(\.local)?\.json|hooks[\
 /** Whether a path belongs to Fikr itself. Someone who works on Fikr with Fikr may change it. */
 const isFikr = (abs) => sameOrAbove(ROOT, abs) && !sameOrAbove(ROOT, active.root) && !sameOrAbove(active.root, ROOT);
 
-if (!active || (!active.broken && active.state.session && active.state.session !== input.session)) end();
+if (!active) end();
 const { root, runDir, state } = active;
 
 if (active.broken) {
@@ -221,6 +224,44 @@ for (const file of input.files) {
 // --- Shell commands --------------------------------------------------------
 if (cmd) {
   if (/\.fikr[\\/]+(active\b|intent\b|hook\b|\S*state\.json)/.test(cmd)) deny('use the status command instead of touching Fikr state files.');
+  // A shell redirect or inline script must not write the run files that the edit tools protect.
+  const runWrite = (() => {
+    let hit = null;
+    const relative = (text, folder = '') => {
+      const plain = String(text).replace(/\\/g, '/').replace(/^["']|["']$/g, '').trim();
+      const own = plain.match(/(?:^|\/)\.fikr\/runs\/([^/\s"'`]+)\/([^\s"'`]+)/i);
+      if (own) {
+        if (own[1] !== active.id) return 'other';
+        return own[2].replace(/[),;!?]+$/, '').toLowerCase();
+      }
+      if (!plain || /[\n\r]/.test(plain) || plain.length > 1200) return null;
+      try {
+        const abs = path.resolve(input.cwd || root, folder ? String(folder).replace(/\\/g, '/').replace(/^["']|["']$/g, '') : '.', plain.replace(/^cd\s+.*?&&\s*/i, ''));
+        const rel = path.relative(runDir, abs).replace(/\\/g, '/').toLowerCase();
+        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
+      } catch { /* not a path */ }
+      return null;
+    };
+    const protectedWrite = (text, folder) => {
+      const rel = relative(text, folder);
+      if (!rel) return false;
+      const denyThis = rel === 'other' || rel === 'state.json' || rel === 'report.md' || rel === 'logs' || rel.startsWith('logs/')
+        || (rel === 'plan.md' && state.stage === 'build')
+        || (AUTHORS[rel] && state.stage === 'build' && !isAgent(AUTHORS[rel]));
+      if (denyThis) hit = rel;
+      return denyThis;
+    };
+    return writesTo(cmd, protectedWrite) ? hit : null;
+  })();
+  if (runWrite) {
+    if (runWrite === 'other') deny('only files in the active run folder may be written under .fikr.');
+    if (runWrite === 'state.json' || runWrite === 'report.md' || runWrite === 'logs' || runWrite.startsWith('logs/')) {
+      deny(`${runWrite} is written by the Fikr script only.`);
+    }
+    if (runWrite === 'plan.md') deny('the approved plan is frozen. If it is wrong, run reopen, revise it, and get it approved again.');
+    if (AUTHORS[runWrite]) deny(`only the ${AUTHORS[runWrite]} agent writes ${runWrite}. If a finding is wrong, say why in notes.md, and the next round will judge it.`);
+    deny(`do not write to ${runWrite} through the shell.`);
+  }
   // A search for "git push" or a note about it does nothing, so only what would run is looked at.
   const line = unquoted(cmd);
   const git = (verbs, flags) => new RegExp(

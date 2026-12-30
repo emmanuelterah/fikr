@@ -6,7 +6,9 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { asksIfTested } from './integrity.mjs';
+import { read } from './lexer.mjs';
 import { ROOT } from './render.mjs';
+import { langOf } from './standards.mjs';
 
 export const LOCK = 'spec/oracle.lock.json';
 const NEEDED = ['spec/Spec.lean', 'spec/Main.lean', 'spec/lean-toolchain', 'spec/examples.json', 'tests/test_differential.py', 'tests/oracle_target.py'];
@@ -103,7 +105,7 @@ export function scan(dir) {
     leanCode(text).split('\n').forEach((line, i) => {
       for (const [re, why] of FORBIDDEN) if (re.test(line)) problems.push(`${f}:${i + 1}: ${line.match(re)[0].trim()} ${why}`);
     });
-    theorems = theorems.concat([...leanCode(text).matchAll(/^\s*theorem\s+(\S+)/gm)].map((m) => m[1]));
+    theorems = theorems.concat([...leanCode(text).matchAll(/^\s*(?:@\[[^\n]*\]\s*)?(?:(?:private|protected|noncomputable|nonrec|scoped|local)\s+)*theorem\s+(\S+)/gm)].map((m) => m[1]));
   }
   if (files.includes('spec/Spec.lean') && !theorems.length) problems.push('spec/Spec.lean proves nothing. State the rules that must never break as theorems');
   return { problems, theorems };
@@ -153,6 +155,39 @@ def call(value):
 `;
 const AS_WRONG = 'def call(value):\n    return {"error": "ALWAYS_THE_SAME"}\n';
 
+/** Reads one JSON answer per example from the spec's output, also when an answer spans several lines. */
+export function readAnswers(out) {
+  const lines = String(out).replace(/\r\n?/g, '\n').split('\n');
+  const answers = [];
+  const parse = (text) => { try { return { value: JSON.parse(text) }; } catch { return null; } };
+  let at = 0;
+  while (true) {
+    while (at < lines.length && !lines[at].trim()) at++;
+    if (at >= lines.length) break;
+    const start = at;
+    let text = lines[at];
+    let parsed = parse(text);
+    if (!parsed && /^\s*[{[]/.test(text)) {
+      let depth = 0, inStr = false, esc = false;
+      const scan = (s) => {
+        for (const ch of s) {
+          if (inStr) { if (esc) esc = false; else if (ch === '\\') esc = true; else if (ch === '"') inStr = false; }
+          else if (ch === '"') inStr = true;
+          else if (ch === '{' || ch === '[') depth++;
+          else if (ch === '}' || ch === ']') depth--;
+        }
+      };
+      scan(text);
+      while (depth > 0 && at + 1 < lines.length) { at++; text += `\n${lines[at]}`; scan(lines[at]); }
+      parsed = parse(text);
+    }
+    if (parsed) { answers.push(parsed); at++; continue; }
+    answers.push({ error: text.trim() || '(nothing)' });
+    at = start + 1;
+  }
+  return answers;
+}
+
 /** Everything that can be known about a draft before code exists. Returns {problems, theorems, examples, notes}. */
 export function prove(runDir, checks, say) {
   const dir = draftDir(runDir);
@@ -173,13 +208,18 @@ export function prove(runDir, checks, say) {
   let list;
   try { list = examples(dir); } catch (e) { return { problems: [`spec/examples.json: ${e.message}`] }; }
   const bin = run(path.join(spec, '.lake', 'build', 'bin', EXE), [], { input: list.map((e) => JSON.stringify(e.input)).join('\n') + '\n', cwd: spec });
-  const answers = bin.out.trim().split('\n');
+  if (!bin.ok) return { problems: [`the spec failed while answering the examples:\n${tail(bin.text)}`] };
+  const answers = readAnswers(bin.out);
   const wrong = list.flatMap((e, i) => {
-    let got;
-    try { got = canonical(JSON.parse(answers[i])); } catch { got = answers[i] || '(nothing)'; }
-    return got === canonical(e.output) ? [] : [`example ${i + 1} (${e.rule}, ${e.say}): it says ${canonical(e.output)}, but the spec answers ${got}`];
+    const answer = answers[i];
+    const head = `example ${i + 1} (${e.rule}, ${e.say})`;
+    if (!answer) return [`${head}: the spec gave no answer (it gave ${answers.length} for ${list.length} examples)`];
+    if ('error' in answer) return [`${head}: the spec gave an unreadable answer (${answer.error}), not JSON`];
+    const got = canonical(answer.value);
+    return got === canonical(e.output) ? [] : [`${head}: it says ${canonical(e.output)}, but the spec answers ${got}`];
   });
   if (wrong.length) return { problems: wrong };
+  if (answers.length > list.length) return { problems: [`the spec gave ${answers.length} answers for ${list.length} examples; it must answer each example once`] };
   if (!list.some((e) => 'ok' in Object(e.output)) || !list.some((e) => 'error' in Object(e.output))) return { problems: ['the examples need at least one accepted and one refused case'] };
   say(`PASS  the spec gives the stated answer for all ${list.length} examples`);
 
@@ -232,6 +272,33 @@ export function runnerFiles(root, files) {
 }
 
 const BORROWS = /\.lake\b|oracle\.lock|oracle_target|test_differential|ORACLE_EXAMPLES|PYTEST_CURRENT_TEST|bin[\\/]+oracle\b/;
+/** A path or setting that reaches the spec from inside a text. */
+const BORROWS_PATHS = /\.lake\b|oracle\.lock|ORACLE_EXAMPLES|PYTEST_CURRENT_TEST|bin[\\/]+oracle\b/;
+/** The tests as a file or as a module, as an import or a command has them inside a text. Prose that mentions them is fine. */
+const BORROWS_NAMES = /(["'`])[^"'`\s]*\b(?:oracle_target|test_differential)(?![A-Za-z0-9_])[^"'`\s]*\1|\btests?[\\/.]+(?:oracle_target|test_differential)\b|\b(?:oracle_target|test_differential)\.(?:py|[cm]?[jt]sx?)\b/;
+/** Files that hold settings and no code. A script entry that runs the approved tests is no way to look at them. */
+const SETTINGS_ONLY = /\.(?:jsonc?|toml|cfg|ini|lock|xml)$|(^|\/)(?:Makefile|justfile)$/i;
+/** Python texts that stand alone as a statement, such as docstrings. No value is made of them, unless the code asks for its __doc__. */
+function withoutDocstrings(code, spoken) {
+  if (/__doc__|\bgetdoc\b/.test(code)) return spoken;
+  let depth = 0;
+  let seen = 0;
+  return spoken.replace(/^[ \t]*[rRuUbB]{0,2}(?:"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')[ \t]*;?[ \t]*$/gm, (text, at) => {
+    for (; seen < at; seen++) depth += '([{'.includes(code[seen]) ? 1 : ')]}'.includes(code[seen]) ? -1 : 0;
+    return depth > 0 || /\\[ \t]*\r?\n$/.test(code.slice(0, at)) ? text : text.replace(/[^\n]/g, ' ');
+  });
+}
+/** Code without comments or string contents, and code without comments and docstrings. Remarks may mention the spec. */
+function borrowTexts(file, text) {
+  const lang = langOf(file);
+  if (lang) {
+    const { code, spoken } = read(lang, text);
+    return { code, spoken: lang === 'py' ? withoutDocstrings(code, spoken) : spoken };
+  }
+  // In an unknown language, only what is certainly a comment is left out: a whole line or block that starts with a comment mark.
+  const code = text.replace(/^[ \t]*\/\*[\s\S]*?\*\/[ \t]*$|^[ \t]*<!--[\s\S]*?-->[ \t]*$/gm, ' ').replace(/^[ \t]*(?:\/\/|#(?=[\s!#])|--(?=\s)|;;).*$/gm, ' ');
+  return { code, spoken: code };
+}
 
 /** What breaks the deal: a changed spec or harness, a changed test runner, or code that peeks at the tests. */
 export function violations(root, oracle, files, changed) {
@@ -251,7 +318,8 @@ export function violations(root, oracle, files, changed) {
     if (oracle.files[f] || f === LOCK || /\.(md|txt|ya?ml)$/i.test(f) || !fs.existsSync(p) || fs.statSync(p).size > 1 << 20) continue;
     const text = fs.readFileSync(p, 'utf8');
     if (oracle.covers.includes(f) && asksIfTested(f, text)) out.push(`${f} asks whether it is being tested. Its answers must be the same for everyone`);
-    const hit = text.match(BORROWS);
+    const seen = borrowTexts(f, text);
+    const hit = SETTINGS_ONLY.test(f) ? text.match(BORROWS_PATHS) : seen.code.match(BORROWS) || seen.spoken.match(BORROWS_PATHS) || seen.spoken.match(BORROWS_NAMES);
     if (hit) out.push(`${f} refers to the spec or its tests ("${hit[0]}"). Production code must stand on its own`);
   }
   return out;
@@ -305,10 +373,13 @@ export function plant({ dir, env }, oracle, say, limit = 24, budget = 7 * 60 * 1
     const original = fs.readFileSync(p, 'utf8');
     const lines = original.split('\n');
     lines[m.line - 1] = m.text;
-    fs.writeFileSync(p, lines.join('\n'));
-    tried++;
-    if (test()) { missed.push(`${m.file}:${m.line}: ${m.text.trim()}`); say(`MISSED  ${missed.at(-1)}`); } else caught++;
-    fs.writeFileSync(p, original);
+    try {
+      fs.writeFileSync(p, lines.join('\n'));
+      tried++;
+      if (test()) { missed.push(`${m.file}:${m.line}: ${m.text.trim()}`); say(`MISSED  ${missed.at(-1)}`); } else caught++;
+    } finally {
+      fs.writeFileSync(p, original);
+    }
   }
-  return { caught, tried, missed };
+  return { caught, tried, missed, available: all.length };
 }
