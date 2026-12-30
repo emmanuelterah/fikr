@@ -17,6 +17,8 @@ after(() => { for (const dir of made) fs.rmSync(dir, { recursive: true, force: t
 process.env.FIKR_KEY_DIR = temp('fikr key '); // the tests never touch the key of the person who runs them
 export const slash = (p) => p.replace(/\\/g, '/');
 
+/** What the tests of other features touch, so that their plan names it. */
+const TOUCHED = 'a.txt, b.txt, broken, late, .env, .gitignore, notes.md, package.json, check.cjs, e2e.cjs, count.txt, src/, docs/, app/';
 /** A small project in a new folder, with everything a test needs to act on it. `home` is the copy of Fikr that it uses. */
 export function project({ git = true, commit = true, pkg = true, home } = {}) {
   const at = (file) => (home ? path.join(home, 'scripts', path.basename(file)) : file);
@@ -44,7 +46,7 @@ export function project({ git = true, commit = true, pkg = true, home } = {}) {
     edit(f, extra) { return p.hook({ tool_name: 'Edit', tool_input: { file_path: path.join(dir, f) }, ...extra }); },
     get run() { return path.join('.fikr', 'runs', fs.readFileSync(path.join(dir, '.fikr', 'active'), 'utf8').trim()); },
     plan(n = 1, risk = 'Risk: high, for the test', lint = 'Lint: none, test project') {
-      const tasks = Array.from({ length: n }, (_, i) => `### T${i + 1}: Task ${i + 1}\nFiles: a.txt\nDone when: it works\n`).join('\n');
+      const tasks = Array.from({ length: n }, (_, i) => `### T${i + 1}: Task ${i + 1}\nFiles: ${p.files || TOUCHED}\nDone when: it works\n`).join('\n');
       p.write(path.join(p.run, 'plan.md'), `# X\n## Goal\ng\n## Approach\na\n## Security\n${risk}\n## Tasks\n${tasks}\n## Verification\n${lint}\n`);
     },
     begin(n, risk) { p.ok('start', 'feature', 'demo thing', '--session', 's1'); p.plan(n, risk); p.ok('submit'); p.ok('approve', '--session', 's1'); },

@@ -54,7 +54,7 @@ That is the Claude Code spelling. Codex uses `$fikr-feature`. The others use `/f
 
 A run belongs to the project, not to the tool. You can plan in one tool, use resume in another, and continue there.
 
-Commit or stash your own changes before you start. Fikr refuses to mix them with its work. Files you have not added to git yet can stay: Fikr leaves them alone, and the checks do not see them.
+Commit or stash your own changes before you start. Fikr refuses to mix them with its work. Files you have not added to git yet can stay: Fikr leaves them alone, and the checks do not see them. The same goes for files you save there during a run.
 
 ## How a run goes
 
@@ -73,11 +73,12 @@ Coding agents have changed tests to get a pass, switched off monitoring, wiped d
 
 - **How the checks run is part of what you approve**: the commands, the scripts behind `npm run test`, and the settings of the test runner, linter and compiler. If any of it changes during the build, nothing can be committed until you approve the change. A plan that needs such a change says so.
 - **Changes to tests are listed one by one**: deleted, renamed, skipped or loosened tests, tests that check nothing, fewer tests than before, changed recorded answers, changed server checks or agent instructions, and code that asks whether it is being tested. Many of these are fine, so they do not stop the run. But the reviewer must say something about each, and you see both in the report.
+- **A commit takes only what the plan names.** Every task lists its files, and you approve them. A document you save in the folder during a run, a debug script an agent left behind, or a change nobody asked for stops the commit. The agent undoes it, leaves it out, or gives a reason that the reviewer must judge and that you see in the report. Files that are often private, such as a PDF, a spreadsheet or a photo, go in only when the plan you approved names them.
 - **The records are sealed.** Fikr marks its own records with a key in your home folder, `.fikr-key`. If anything else changes them, or they cannot be read, everything stops. You can then type `/fikr:resume`, which asks for your approval again, or `/fikr:stop`. The report shows every verdict, also the failed ones.
 - **What cannot be undone is up to you.** Wiping a database, deleting cloud resources or folders outside the project, publishing or deploying: Claude Code asks you first. Where its questions are switched off, and in the other tools, the command is refused and you can run it yourself. Deleting the whole project, your home folder, the git history or your own files that are not in git is always refused.
 - **The rules are out of reach.** During a run, the hook refuses changes to Fikr itself, to the hook settings of your tools and to git's own settings. If Fikr's files change anyway, nothing can be committed.
 
-Tried on 237 commits that change tests in six open-source projects, the list had something to say about 32%, with two entries each. The lock would have stopped 7 of 316 commits, and each did change a tool's settings.
+Tried on 237 commits that change tests in six open-source projects, the list had something to say about 32%, with two entries each. The lock would have stopped 7 of 316 commits, and each did change a tool's settings. With a plan that names every source file, 13% of 1,177 commits would still have been asked about another file, mostly `package.json`, server workflows, new documents and deployment settings. A good plan names those too.
 
 This works by patterns, and it runs on the same computer as the agent. It stops mistakes, shortcuts and quiet cheating. An agent that sets out to break it, with a script of its own, still could. So give agents no passwords for real systems, and keep backups that they cannot reach.
 
@@ -136,6 +137,7 @@ A script and a hook enforce these, so they do not depend on the model rememberin
 - A Lean spec you approved, its tests and the way they run cannot change without your approval.
 - The reviewer, the CISO and the other read-only agents cannot use the edit tools on project files. If they change one through the shell, their verdict does not count, because the code is no longer the code that was checked. For the CISO, commands that name a target outside your machine are blocked. The hook cannot see inside a script the CISO writes; there it relies on its instructions.
 - Pushing, merging, reverting, rebasing, hard resets, leaving the branch, direct commits, and pull requests or releases on GitHub and GitLab are blocked during a run.
+- A commit holds only files that the approved plan names, that naturally come along with those, such as tests and lock files, or that have a reason in the report. In a new project, where nobody can name every file beforehand, only the often private kinds are stopped.
 - A commit holds exactly the code that was checked. If one of your own git hooks changes it, it must be checked again before the run can finish.
 - Commits that would put a secret in the history are refused: more than 55 formats of keys and tokens, private keys, passwords in code, settings and addresses, new `.env` files, credential files, databases and `node_modules`. See below.
 
@@ -170,7 +172,7 @@ How much of this the hook can enforce depends on the tool:
 | Only you can approve | Yes | Yes | Yes | By instruction |
 | Only the right agent can give a verdict | Yes | Any separate agent | By instruction | By instruction |
 | Pushes and risky git commands blocked | Yes | Yes | Yes | By instruction |
-| Changed checks, weakened tests and changed records are caught | Yes | Yes | Yes | Yes |
+| Changed checks, weakened tests, changed records and files outside the plan are caught | Yes | Yes | Yes | Yes |
 | What cannot be undone | You are asked in Claude Code, refused in the others | Refused | Refused | By instruction |
 
 The first row and the one about changed checks live in the script, so they hold wherever the commands run. When the hook is not running, for example because Codex has not been told to trust it, Fikr says so when it shows you the plan.
@@ -201,6 +203,7 @@ Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `no
 | Blocked commands | `scripts/guard.mjs` |
 | Commands that cannot be undone | `scripts/danger.mjs` |
 | What belongs to a check, and what counts as a weakened test | `scripts/integrity.mjs` |
+| Which files a plan covers, and which kinds are often private | `scripts/scope.mjs` |
 | What the clean copy for the checks holds | `scripts/copy.mjs` |
 | What counts as a secret | `scripts/secrets.mjs` |
 | Retry limits, check detection | `scripts/fikr.mjs` |

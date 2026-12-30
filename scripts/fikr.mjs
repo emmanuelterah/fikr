@@ -12,6 +12,7 @@ import { hint, scanLine, scanPath } from './secrets.mjs';
 import { cleanCopy } from './copy.mjs';
 import { sameOrAbove } from './danger.mjs';
 import * as oracle from './oracle.mjs';
+import { listed, planned, shown, unplanned, wide } from './scope.mjs';
 import { isSource, judge, language } from './standards.mjs';
 import { AGENTS, HARNESSES, ROOT, agent, guide, names, standards } from './render.mjs';
 
@@ -245,7 +246,7 @@ function explain(run, missing, failed, retry) {
   if (!missing.length && !state.preexisting.length && !needy.length) return;
   say('Checks run on a clean copy of what will be committed, with the installed packages.');
   if (missing.length) say(`Not in it, because git ignores them: ${show(missing)}`);
-  if (state.preexisting.length) say(`Not in it, because they were untracked before the run: ${show(state.preexisting)}`);
+  if (state.preexisting.length) say(`Not in it, because they were untracked before the run${state.left?.length ? ' or left out of it' : ''}: ${show(state.preexisting)}`);
   say('If that is why a check fails: correct .gitignore when it hides a source file by mistake. Let a check build what it needs, as in "npm run build && npm test".',
     `${state.stage === 'plan' ? 'Run' : 'Or reopen and run'} "use <path>" for a file each developer makes, such as .env, or for an untracked file that belongs to this work. The user approves it with the plan.`,
     ...(needy.length ? ['If a tool cannot work in a copy at all, use set-check with --in-folder. Then nothing shows that its result holds for a fresh clone.'] : []));
@@ -270,6 +271,53 @@ const FIX_COVERS = 'Use reopen, then oracle-init and prove if this run has no sp
 const needsMistakes = (run) => Boolean(run.state.oracle)
   && changedFiles(run).some((f) => run.state.oracle.files[f] || run.state.oracle.covers.includes(f));
 
+// --- only what the plan names ------------------------------------------------
+/** What this run changed so far, as {status, file}, without the spec that has its own lock. */
+function changesIn({ root, state }, tree) {
+  const fields = list(git(['diff', '--name-status', '--no-renames', '-z', state.base, tree], { cwd: root }));
+  return Array.from({ length: fields.length / 2 }, (_, i) => ({ status: fields[2 * i][0], file: fields[2 * i + 1] }))
+    .filter((c) => !state.oracle?.files[c.file] && c.file !== oracle.LOCK);
+}
+/** The files in this run that the approved plan does not account for. A run approved before plans had to name them has none. */
+const surprises = ({ state }, changes, extras = (state.extras || []).flatMap((e) => e.files)) => (state.planned
+  ? unplanned(changes, { paths: [...state.planned, ...(state.checkFiles || []), ...(state.adopted || []), ...(state.oracle?.covers || [])], extras, fresh: state.kind === 'new' }) : []);
+/** Refuses while a file is about to be committed that neither the plan nor a reason accounts for. */
+function keepPlan(run, tree) {
+  const odd = surprises(run, changesIn(run, tree));
+  if (!odd.length) return;
+  const lines = shown(odd);
+  refuse(`the approved plan does not name these files, and a commit would take them along:\n  ${lines.slice(0, 25).join('\n  ')}${lines.length > 25 ? `\n  and ${lines.length - 25} more` : ''}\nDecide for each:
+  You did not mean to change it: undo that. Delete a new file only when you know that this run made it.
+  A tool made it, such as installed packages, build output or a cache: add its folder to .gitignore.
+  The work needs it: extra <paths> "<why the work needs them>". The reviewer judges the reason, and the user sees it.
+  It is new and not part of the work, or you do not know whose it is: leave <path>. It stays where it is, out of every commit. Tell the user.
+  It is a change that you did not make: ask the user.${odd.some((c) => c.secret) ? '\nOne marked [often private] can only go in when the plan itself names it, so that the user approves it. In doubt, leave it.' : ''}`);
+}
+/** Finds what the user of `extra` or `leave` means among `files`: a file, or everything in a folder. */
+function pick(given, files, otherwise) {
+  return [...new Set(given.flatMap((g) => {
+    const rel = path.posix.normalize(g.replace(/\\/g, '/')).replace(/\/$/, '');
+    const hits = files.filter((f) => f === rel || f.startsWith(`${rel}/`));
+    if (!hits.length) refuse(`${g}: ${otherwise}`);
+    return hits;
+  }))];
+}
+/** During the build: keeps new files that are not part of the work out of every commit, and out of the checks. */
+function leaveOut(given) {
+  if (!given.length) refuse('usage: leave <path> [<path> ...]');
+  let left;
+  const run = record((r) => {
+    const { root, state } = gate(r);
+    const loose = untracked(root);
+    const open = surprises(r, changesIn(r, candidate(r)), []).map((c) => c.file).filter((f) => loose.includes(f));
+    left = pick(given, open, 'only a new file that the plan does not name can be left out. If the plan is wrong about it, use reopen. If it is in git already, undo the change instead.');
+    state.preexisting = [...state.preexisting, ...left];
+    state.left = [...new Set([...(state.left || []), ...left])];
+    state.extras = (state.extras || []).map((e) => ({ ...e, files: e.files.filter((f) => !left.includes(f)) })).filter((e) => e.files.length);
+  });
+  say(`Left out of every commit, and out of the checks: ${left.join(', ')}. Leave ${left.length === 1 ? 'it' : 'them'} where ${left.length === 1 ? 'it is' : 'they are'}, and tell the user.`, `Next: ${nextStep(run.state)}`);
+}
+
 // --- the honesty of the proof ----------------------------------------------
 /** What decides how the checks run, in the working folder as it is now. */
 function howChecksRun({ root, state }) {
@@ -287,16 +335,18 @@ function keepDefinitions(run) {
   const bad = changes.filter((c) => !known(c) || hollow(c.now || '') === 'does nothing');
   if (bad.length) refuse(`the checks no longer run the way the user approved:\n  ${bad.slice(0, 15).map((c) => c.text).join('\n  ')}\nUndo that, and fix the code instead. If the change is right, use reopen, name the files in a line "Check files: <paths>" in the Verification section, and let the user approve it.`);
 }
-/** Everything in this run that could make the tests prove less, as {key, text}. */
+/** Everything in this run that the plan did not name or that could make the tests prove less, as {key, text}. */
 function doubts(run, tree) {
   const { root, state } = run;
-  const fields = list(git(['diff', '--name-status', '--no-renames', '-z', state.base, tree], { cwd: root }));
-  const files = Array.from({ length: fields.length / 2 }, (_, i) => ({ status: fields[2 * i][0], file: fields[2 * i + 1] })).filter((c) => !state.oracle?.files[c.file]);
+  const files = changesIn(run, tree);
   const reads = files.filter((c) => (isTestFile(c.file) || language(c.file)) && !c.file.includes('\n'));
   const text = texts(root, reads.flatMap((c) => [...(c.status === 'A' ? [] : [`${state.base}:${c.file}`]), ...(c.status === 'D' ? [] : [`${tree}:${c.file}`])]));
   const changes = state.original ? redefined(state.original, howChecksRun(run)) : [];
   const fresh = changes.filter((c) => c.fresh).map((c) => c.text);
+  const odd = new Set(surprises(run, files, []).map((c) => c.file));
+  const extras = (state.extras || []).map((e) => ({ ...e, files: e.files.filter((f) => odd.has(f)) })).filter((e) => e.files.length);
   return [
+    ...extras.map((e) => ({ key: sha(`extra\0${e.reason}\0${e.files.join('\0')}`), extra: true, text: `not in the plan: ${e.files.slice(0, 12).join(', ')}${e.files.length > 12 ? ` and ${e.files.length - 12} more` : ''}. Reason given: ${e.reason}` })),
     ...(fresh.length ? [{ key: sha(`fresh\0${fresh.join('\0')}`), text: `how the checks run, written in this run: ${fresh.join('; ')}` }] : []),
     ...changes.filter((c) => !c.fresh).map((c) => ({ key: sha(`definition\0${c.text}`), text: `how the checks run: ${c.text}` })),
     ...weakened(files.map((c) => ({ ...c, before: text.get(`${state.base}:${c.file}`) ?? null, after: c.status === 'D' ? null : text.get(`${tree}:${c.file}`) ?? '' }))),
@@ -306,7 +356,7 @@ function doubts(run, tree) {
 function numbered(state, found) {
   const ids = { ...state.doubtIds };
   for (const d of found) ids[d.key] ??= `C${Object.keys(ids).length + 1}`;
-  return { ids, open: found.map((d) => ({ id: ids[d.key], text: d.text })) };
+  return { ids, open: found.map((d) => ({ id: ids[d.key], text: d.text, extra: d.extra })) };
 }
 /** What the reviewer wrote about a doubt, or null. */
 const judged = (report, id) => report.match(new RegExp(`^[\\s#*_|-]*${id}\\b[\\s:.*_|)\u2013\u2014-]*(.*(?:\\n(?!\\s*$|[\\s*_|-]*C\\d|#).*)*)`, 'm'))?.[1].replace(/\s+/g, ' ').trim() || null;
@@ -571,8 +621,9 @@ const commands = {
     say(old.length ? `Now part of this run, and committed with it: ${old.slice(0, 15).join(', ')}` : `The checks may read ${rel}${there ? '' : ' once it exists'}. It is never committed.`);
   },
 
-  leave([file]) {
-    const run = need('plan');
+  leave([file, ...others]) {
+    const run = need();
+    if (run.state.stage === 'build') return leaveOut([file, ...others].filter(Boolean));
     const { state } = run;
     const rel = path.posix.normalize((file || '').replace(/\\/g, '/')).replace(/\/$/, '');
     const mine = (f) => f === rel || f.startsWith(`${rel}/`);
@@ -648,7 +699,12 @@ const commands = {
     }
     const draft = oracle.draftHash(run.runDir);
     const section = text.split(/^## Verified rules\b.*$/m)[1]?.split(/^## /m)[0];
-    const checkFiles = (text.match(/^[\s*_-]*Check files:[\s*_]*(.+)$/im)?.[1] || '').split(',').map((f) => f.replace(/[`*]|\(.*?\)/g, '').trim().replace(/^\.\//, '')).filter((f) => f && !/^(none|no|n\/a|-)(\W|$)/i.test(f));
+    const files = projectFiles(root);
+    const named = text.match(/^[\s*_-]*Check files:[\s*_]*(.+)$/im)?.[1] || '';
+    const checkFiles = /^\W*(none|no|n\/a)?\b\W*$|^\W*(none|no|n\/a)\b/i.test(named) ? [] : listed(named, files, root).filter(Boolean);
+    const scope = planned(text.split(/^## Tasks\b.*$/m)[1], files, root);
+    if (scope.silent.length) refuse(`${scope.silent.join(', ')} must say which files it touches, in a line "Files: <paths, separated by commas>". Use a folder such as src/billing/ when you cannot know the names yet, and "Files: none" when it touches no file. A commit takes only what the plan names.`);
+    if (scope.broad.length) refuse(`${scope.broad.join(', ')} names the whole project under "Files:", so the user could not see what this plan touches. Name the files or folders.`);
     if (state.kind === 'verified' && !draft && !state.oracle) refuse('a verified run needs a Lean spec. Use oracle-init, and let the spec-writer agent fill in the draft.');
     if (section && !draft && !state.oracle) refuse('the plan has verified rules, but there is no spec. Use oracle-init, or drop that section.');
     const linted = Object.keys(state.checks).some((n) => /lint|vet|analy[sz]e|clippy|style/i.test(n));
@@ -669,6 +725,7 @@ const commands = {
     state.tasks = tasks;
     state.draft = draft && { hash: draft, covers };
     state.checkFiles = checkFiles;
+    state.planned = scope.paths;
     state.risk = { level: level.toLowerCase(), reason: reason.trim() };
     state.submitted = { at: now(), plan: sha(text) };
     save(run);
@@ -676,6 +733,8 @@ const commands = {
     say(state.risk.level === 'low'
       ? `Risk: low (${state.risk.reason}). Tell the user the CISO will not run unless the finished code turns out to touch something sensitive, and that they can ask for him anyway.`
       : `Risk: high (${state.risk.reason}). The CISO will attack the finished code.`);
+    const open = wide(scope.paths, files);
+    if (open.length) say(`Tell the user: the plan allows changes to any file in ${open.map((w) => `${w.path} (${w.count} now)`).join(', ')}.`);
     if (state.uses?.length) say(`Tell the user: the checks may read these files, which git ignores, so a fresh clone needs its own: ${state.uses.join(', ')}.`);
     if (state.adopted?.length) say(`Tell the user: these files of theirs were untracked, and will be committed with this work: ${state.adopted.join(', ')}.`);
     if (state.inFolder?.length) say(`WARNING to pass on to the user: ${state.inFolder.join(', ')} will run in the project folder instead of on a clean copy, so a pass may rest on files that are never committed.`);
@@ -759,6 +818,7 @@ const commands = {
     keepOracle(run);
     const before = candidate(run);
     keepDefinitions(run);
+    keepPlan(run, before);
     const results = runChecks(run, 'check');
     const automated = results.length;
     const fewer = results.filter((x) => x.pass && x.ran !== null && x.ran < (run.state.most?.[x.name] || 0)).map((x) => ({ key: sha(`fewer\0${x.name}\0${x.ran}`), text: `the check "${x.name}" ran ${x.ran} tests, and ${run.state.most[x.name]} earlier in this run` }));
@@ -781,7 +841,7 @@ const commands = {
     });
     say(pass ? (automated ? 'All checks pass for the current code.' : 'The standards hold, but this project has no checks of its own, so nothing shows that the code works.')
       : `Checks failed (${state.checkFails} of ${MAX_CHECK_FAILS} attempts). ${state.stuck ? 'STOP and tell the user what is failing and what you tried.' : 'Find the cause before changing anything.'}`);
-    if (state.doubts.length) say('These changes can be right, or can hide a broken program. The reviewer must judge each one, and the user will see them:', ...state.doubts.map((d) => `  ${d.id}  ${d.text}`));
+    if (state.doubts.length) say('These changes can be right, or can hide a problem. The reviewer must judge each one, and the user will see them:', ...state.doubts.map((d) => `  ${d.id}  ${d.text}`));
     if (!pass) process.exitCode = 1;
   },
 
@@ -796,6 +856,7 @@ const commands = {
     if (branch !== state.branch) refuse(`the project is on ${branch}, not on ${state.branch}. Ask the user.`);
     if (!state.check?.pass || state.check.tree !== candidate(run)) refuse('checks have not passed on the current code. Run check first.');
     keepOracle(run);
+    keepPlan(run, state.check.tree);
     const files = stageSafely(run);
     if (!files.length) refuse('there is nothing to commit. If the task needed no change, use skip with a reason.');
     const r = git(['commit', '-m', message], { cwd: root, ok: true });
@@ -806,8 +867,8 @@ const commands = {
       const runs = howChecksRun(latest);
       if (latest.state.definitions) latest.state.definitions = { ...runs, ...Object.fromEntries(Object.entries(latest.state.definitions).filter(([, v]) => v !== null)) };
     }));
-    const left = strays(run);
-    say(`Committed ${git(['rev-parse', '--short', 'HEAD'], { cwd: root }).out}: ${files.length} file(s).`,
+    const left = strays(run).filter((f) => !state.left?.includes(f));
+    say(`Committed ${git(['rev-parse', '--short', 'HEAD'], { cwd: root }).out}: ${files.length} file(s): ${files.slice(0, 20).join(', ')}${files.length > 20 ? ` and ${files.length - 20} more` : ''}`,
       ...(left.length ? [`Changed but NOT committed, because they were untracked before this run: ${left.slice(0, 15).join(', ')}. If the work needs them, reopen and run "use <path>".`] : []), `Next: ${nextStep(state)}`);
   },
 
@@ -818,6 +879,23 @@ const commands = {
       Object.assign(t, { status: 'skipped', reason: why.join(' ') });
     });
     say(`${id} skipped.`, `Next: ${nextStep(run.state)}`);
+  },
+
+  /** Accounts for files that the plan does not name. The reviewer judges the reason, and the report shows it. */
+  extra(args) {
+    const reason = (args.at(-1) || '').trim();
+    if (args.length < 2 || reason.length < 10 || !/\s/.test(reason)) refuse('usage: extra <path> [<path> ...] "<why the work needs them>". The reviewer judges the reason, and the user sees it.');
+    let files;
+    record((run) => {
+      const { state } = gate(run);
+      const odd = surprises(run, changesIn(run, candidate(run)), []);
+      files = pick(args.slice(0, -1), odd.map((c) => c.file), 'this file did not change, or the plan covers it already.');
+      const secret = odd.filter((c) => c.secret && files.includes(c.file)).map((c) => c.file);
+      if (secret.length) refuse(`${secret.join(', ')}: this kind of file is often private, so a reason is not enough. Use leave to keep it out. If the work needs it, use reopen and name it in the plan, so that the user approves it.`);
+      const others = (state.extras || []).map((e) => ({ ...e, files: e.files.filter((f) => !files.includes(f)) })).filter((e) => e.files.length);
+      state.extras = [...others, { files, reason }];
+    });
+    say(`Part of this run, for the reviewer to judge: ${files.join(', ')}.`, 'Next: run check.');
   },
 
   /** Clears a likely secret that the last commit was refused for. A format that can only be a key stays refused. */
@@ -906,8 +984,12 @@ const commands = {
     if (gaps.length) refuse(`not finished:\n  - ${gaps.join('\n  - ')}`);
     const log = git(['log', '--reverse', '--format=- %h %s', `${state.base}..HEAD`], { cwd: root }).out || '- (none)';
     const stat = git(['diff', '--shortstat', state.base, 'HEAD'], { cwd: root }).out.trim() || 'no changes';
-    const left = strays(run);
+    const out = (state.left || []).filter((f) => state.preexisting.includes(f) && fs.existsSync(path.join(root, f)));
+    const left = strays(run).filter((f) => !out.includes(f));
     const verdicts = state.verdicts || [];
+    const judgedLine = (d) => `- ${d.id} ${d.text}\n  ${state.judged?.[d.id] || 'not judged'}`;
+    const extras = (state.doubts || []).filter((d) => d.extra);
+    const doubted = (state.doubts || []).filter((d) => !d.extra);
     const onCopy = state.check.results.some((r) => r.name !== 'standards' && !state.inFolder?.includes(r.name));
     const report = [
       `# ${state.id}`, '', `Branch: ${state.branch}, from ${state.baseBranch}`, `Changes: ${stat}`, '',
@@ -927,9 +1009,11 @@ const commands = {
         : `- Security test: not run. The approved plan rated this low risk (${state.risk.reason}), and the script found nothing sensitive in the finished code.`,
       `- Details, with the notes that did not block: ${Object.values(REPORTS).filter((f) => fs.existsSync(path.join(runDir, f))).join(', ')}, in the run folder`,
       ...(verdicts.some((v) => !v.pass) ? ['', '## Every verdict', ...verdicts.map((v) => `- ${v.at.slice(0, 16).replace('T', ' ')} ${REPORTS[v.of].replace('.md', '')} at ${v.head}: ${v.pass ? 'pass' : 'FAIL'}, ${v.summary}${v.open?.length && !v.pass ? ` (${v.open.join('; ')})` : ''}`)] : []),
-      ...(state.doubts?.length ? ['', '## Changes to tests and checks', 'Each can be right, or can hide a broken program. Below it is what the reviewer said.', ...state.doubts.map((d) => `- ${d.id} ${d.text}\n  ${state.judged?.[d.id] || 'not judged'}`)] : []),
+      ...(extras.length ? ['', '## Files that the plan did not name', 'Below each is what the reviewer said.', ...extras.map(judgedLine)] : []),
+      ...(doubted.length ? ['', '## Changes to tests and checks', 'Each can be right, or can hide a broken program. Below it is what the reviewer said.', ...doubted.map(judgedLine)] : []),
       ...(state.allowed?.length ? ['', '## Exceptions to the code standards', ...state.allowed.map((a) => `- ${a}`)] : []),
       ...(cleared(state).length ? ['', '## Looked like secrets, and were cleared', 'Check these yourself before you push.', ...cleared(state).map((c) => `- ${c}`)] : []),
+      ...(out.length ? ['', `New in the folder during the run and left out of the commits, because they are not part of the work: ${out.join(', ')}`] : []),
       ...(left.length ? ['', `Changed but not committed, because they were untracked before the run: ${left.join(', ')}`] : []),
       ...(state.reopened ? ['', `The plan was reopened once or more. Last reason: ${state.reopened}`] : []), '',
     ].join('\n');
@@ -981,7 +1065,7 @@ const commands = {
         return `${x.tree === tree ? said : `out of date, the last one was a ${said}`}${x.summary ? ` (${x.summary})` : ''}`;
       };
       if (state.oracle) say(`Locked Lean spec for ${state.oracle.covers.join(', ')}. Planted mistakes on current code: ${state.mistakes?.tree === tree ? `${state.mistakes.caught} of ${state.mistakes.tried} caught${state.mistakes.missed.map((m) => `\n  missed: ${m}`).join('')}` : needsMistakes(run) ? 'not run' : 'not needed'}`);
-      if (state.doubts?.length) say('Changes to tests and checks, for the reviewer to judge one by one:', ...state.doubts.map((d) => `  ${d.id}  ${d.text}`));
+      if (state.doubts?.length) say('Changes to tests and checks, and files that the plan did not name, for the reviewer to judge one by one:', ...state.doubts.map((d) => `  ${d.id}  ${d.text}`));
       if (state.allowed?.length) say('Exceptions to the code standards, for the reviewer to judge:', ...state.allowed.map((a) => `  ${a}`));
       if (cleared(state).length) say('Looked like secrets and were cleared, for the reviewer to judge:', ...cleared(state).map((c) => `  ${c}`));
       say(`Checks on current code: ${word(state.check)}`, `Review of current code: ${word(state.review)}`, `CISO: ${cisoReasons(run).join('; ') || 'not needed so far'}`, `Security test of current code: ${word(state.security)}`);

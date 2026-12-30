@@ -137,7 +137,7 @@ if (cmd) {
   // Arguments must be bare words or double-quoted text without $, backtick or backslash, so no shell can expand them.
   const m = cmd.trim().match(/^node "([^"$`]+)" ([\w-]+)((?: +(?:[\w./:=@+,-]+|"[^"$`\\\r\n]*"))*)$/);
   if (m && m[1].replace(/\\/g, '/') === self) {
-    if (harness === 'claude' && /^(start|set-check|drop-check|use|leave|submit|check|commit|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards)$/.test(m[2])) {
+    if (harness === 'claude' && /^(start|set-check|drop-check|use|leave|extra|submit|check|commit|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards)$/.test(m[2])) {
       end(answer('allow', 'bookkeeping'));
     }
     end();

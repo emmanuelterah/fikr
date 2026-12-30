@@ -31,6 +31,7 @@ Covers: ${covers}
 R1 and so on.
 ## Tasks
 ### T1: Wallet rules
+Files: src/wallet.py, src/other.py
 Done when: the comparison passes
 ## Verification
 Lint: none, test project

@@ -99,6 +99,7 @@ test('repeated failures stop the run until the user resumes', () => {
 
 test('secrets and dependency folders are never committed', () => {
   const p = project();
+  p.files = '.env, .env.example, node_modules/, k.txt';
   p.begin();
   for (const [f, text] of [['.env', 'A=1'], ['node_modules/x/i.js', ''], ['k.txt', `AKIA${'A'.repeat(16)}`]]) {
     p.write(f, text);
