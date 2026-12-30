@@ -358,8 +358,8 @@ function numbered(state, found) {
   for (const d of found) ids[d.key] ??= `C${Object.keys(ids).length + 1}`;
   return { ids, open: found.map((d) => ({ id: ids[d.key], text: d.text, extra: d.extra })) };
 }
-/** What the reviewer wrote about a doubt, or null. */
-const judged = (report, id) => report.match(new RegExp(`^[\\s#*_|-]*${id}\\b[\\s:.*_|)\u2013\u2014-]*(.*(?:\\n(?!\\s*$|[\\s*_|-]*C\\d|#).*)*)`, 'm'))?.[1].replace(/\s+/g, ' ').trim() || null;
+/** What the reviewer wrote about a doubt or a skipped task, or null. */
+const judged = (report, id) => report.match(new RegExp(`^[\\s#*_|-]*${id}\\b[\\s:.*_|)\u2013\u2014-]*(.*(?:\\n(?!\\s*$|[\\s*_|-]*[CT]\\d|#).*)*)`, 'm'))?.[1].replace(/\s+/g, ' ').trim() || null;
 
 // --- code standards --------------------------------------------------------
 /** Applies the checkable part of reference/standards.md to the lines this run added, committed or not. */
@@ -500,6 +500,11 @@ function verdict(key, label, args) {
   const { state } = record((run) => {
     const { state: s } = gate(run);
     if (!s.check?.pass || s.check.tree !== tree) refuse(`checks have not passed on the current code, so it is not ready for the ${label}.`);
+    const todo = s.tasks.filter((t) => t.status === 'todo').map((t) => t.id);
+    if (pass && todo.length) refuse(`a pass is about the finished work, and ${todo.join(', ')} ${todo.length === 1 ? 'is' : 'are'} still open. Each task must be built, or skipped with a reason, before the ${label} can pass. A fail can be recorded at any time.`);
+    const skipped = key === 'review' && pass ? s.tasks.filter((t) => t.status === 'skipped') : [];
+    const unsaid = skipped.filter((t) => (judged(report, t.id) || '').length < 15);
+    if (unsaid.length) refuse(`these tasks were in the plan the user approved, and were skipped:\n  ${unsaid.map((t) => `${t.id}  ${t.title}. Reason given: ${t.reason}`).join('\n  ')}\nreview.md must say for each whether the goal is met without it, in a line that starts with its number, such as "${unsaid[0].id}: <why the goal is met without it>". If it is not met, that is a blocking finding.`);
     const silent = key === 'review' ? (s.doubts || []).filter((d) => (judged(report, d.id) || '').length < 15) : [];
     if (silent.length) refuse(`review.md must say what you make of each of these, in a line that starts with its number, such as "${silent[0].id}: <why it is right, or that it hides something>":\n  ${silent.map((d) => `${d.id}  ${d.text}`).join('\n  ')}\nOne that hides something is a blocking finding.`);
     const seen = sha(report);
@@ -508,7 +513,7 @@ function verdict(key, label, args) {
     const fails = `${key}Fails`;
     s[key] = { pass, tree, head, at: now(), summary: summary.join(' '), open };
     s.verdicts = [...(s.verdicts || []), { of: key, pass, at: now(), head: head.slice(0, 7), summary: summary.join(' '), open }];
-    if (key === 'review') s.judged = Object.fromEntries((s.doubts || []).map((d) => [d.id, judged(report, d.id).slice(0, 400)]));
+    if (key === 'review') s.judged = Object.fromEntries([...(s.doubts || []), ...skipped].map((d) => [d.id, judged(report, d.id).slice(0, 400)]));
     s[fails] = pass ? 0 : (s[fails] || 0) + 1;
     if (s[fails] >= MAX_REVIEW_FAILS) s.stuck = `The ${label} failed ${MAX_REVIEW_FAILS} times.`;
   });
@@ -862,7 +867,7 @@ const commands = {
     const r = git(['commit', '-m', message], { cwd: root, ok: true });
     if (r.code !== 0) refuse(`git refused the commit (perhaps a project hook):\n${(r.err + r.out).trim().split('\n').slice(-30).join('\n')}`);
     ({ state } = record((latest) => {
-      for (const t of latest.state.tasks) if (t.id === task) t.status = 'done';
+      for (const t of latest.state.tasks) if (t.id === task) Object.assign(t, { status: 'done', reason: undefined });
       latest.state.ciso = cisoReasons(latest);
       const runs = howChecksRun(latest);
       if (latest.state.definitions) latest.state.definitions = { ...runs, ...Object.fromEntries(Object.entries(latest.state.definitions).filter(([, v]) => v !== null)) };
@@ -872,13 +877,17 @@ const commands = {
       ...(left.length ? [`Changed but NOT committed, because they were untracked before this run: ${left.slice(0, 15).join(', ')}. If the work needs them, reopen and run "use <path>".`] : []), `Next: ${nextStep(state)}`);
   },
 
+  /** Closes a task without building it. A pass given before that was about other work, so it no longer counts. */
   skip([id, ...why]) {
+    const reason = why.join(' ').trim();
     const run = record(({ state }) => {
       const t = state.tasks.find((x) => x.id === id) || refuse(`there is no task ${id}.`);
-      if (!why.length) refuse('give the reason. The user will see it.');
-      Object.assign(t, { status: 'skipped', reason: why.join(' ') });
+      if (t.status === 'done') refuse(`${id} is built and committed, so it cannot be skipped.`);
+      if (reason.length < 10) refuse('usage: skip <task> "<why the goal is met without it>". The reviewer judges the reason, and the user sees it.');
+      Object.assign(t, { status: 'skipped', reason });
+      for (const key of Object.keys(REPORTS)) if (state[key]?.pass) state[key] = null;
     });
-    say(`${id} skipped.`, `Next: ${nextStep(run.state)}`);
+    say(`${id} skipped. The reviewer must say whether the goal is met without it, and the user sees both in the report.`, `Next: ${nextStep(run.state)}`);
   },
 
   /** Accounts for files that the plan does not name. The reviewer judges the reason, and the report shows it. */
@@ -994,7 +1003,7 @@ const commands = {
     const report = [
       `# ${state.id}`, '', `Branch: ${state.branch}, from ${state.baseBranch}`, `Changes: ${stat}`, '',
       '## Commits', log, '', '## Tasks',
-      ...state.tasks.map((t) => `- ${t.id} ${t.status}: ${t.title}${t.reason ? ` (${t.reason})` : ''}`), '',
+      ...state.tasks.map((t) => `- ${t.id} ${t.status}: ${t.title}${t.reason ? `. Reason given: ${t.reason}\n  The reviewer: ${state.judged?.[t.id] || 'not judged'}` : ''}`), '',
       '## Proof',
       ...state.check.results.map((r) => `- ${r.name}: pass${state.inFolder?.includes(r.name) ? ', in the project folder. Nothing shows that it holds for a fresh clone' : ''}`), ...(state.check.results.some((r) => r.name !== 'standards') ? [] : ['- This project has no automated checks of its own.']),
       ...(onCopy ? [`- The checks ran on a clean copy of what is committed${state.uses?.length ? `, plus these files that git ignores: ${state.uses.join(', ')}` : ''}`] : []),
@@ -1056,7 +1065,7 @@ const commands = {
     const { state } = run;
     say(`Run: ${run.id} (${state.kind})`, `Stage: ${state.stage}`, `Run folder: ${run.runDir}`, `Branch: ${state.branch ? `${state.branch}, base commit ${state.base}` : '(created on approval)'}`, 'Checks:', showChecks(state));
     if (state.uses?.length) say(`Ignored files the checks may read: ${state.uses.join(', ')}`);
-    if (state.tasks.length) say('Tasks:', ...state.tasks.map((t) => `  [${t.status}] ${t.id}: ${t.title}`));
+    if (state.tasks.length) say('Tasks:', ...state.tasks.map((t) => `  [${t.status}] ${t.id}: ${t.title}${t.reason ? `. Reason given: ${t.reason}` : ''}`));
     if (state.stage === 'build') {
       const tree = candidate(run);
       const word = (x) => {

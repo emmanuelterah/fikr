@@ -18,7 +18,7 @@ Run every command as one plain call, exactly in this form, with nothing chained 
 | `extra <path>... "<reason>"` | While building: the work needs these files, although the plan does not name them. The reviewer judges the reason |
 | `leave <path>...` | While building: keep new files that are not part of the work out of every commit, such as a document the user saved in the folder |
 | `not-secret <file:line> "<reason>"` | Clear something that `commit` marked as a likely secret and that is harmless. Look at it first; never clear a real one |
-| `skip T1 "<reason>"` | Close a task that turned out not to be needed |
+| `skip T1 "<reason>"` | Close a task that turned out not to be needed. The reviewer judges the reason |
 | `raise "<reason>"` | Call the CISO in on a run that was rated low risk |
 | `reopen "<reason>"` | Return to planning when the approved plan is wrong |
 | `oracle-init`, `prove`, `mistakes` | Verified rules only, see that section |
@@ -107,11 +107,13 @@ After approval, work without asking until you finish or get stuck. For each task
 
 Builders share one working folder, so never run two at once.
 
+The user approved every task. So `skip` is only for one whose goal is already met, never for one that is hard, long or failing: `reopen` that, or stop and ask.
+
 Use `reopen` when a task shows the plan is wrong in approach or scope. It is also the answer when `extra` would be needed for more than a few files. Small deviations go into `notes.md` in the run folder, and into your final message.
 
 ## Stage 3: review and attack
 
-When all tasks are committed and `check` passes:
+When all tasks are committed and `check` passes (a pass is refused while a task is open):
 
 1. Launch a new `fikr:reviewer`. If the last commit or `status` says the CISO is needed, launch a new `fikr:ciso` at the same time. Give each the run folder and nothing else. Do not defend the work or say what you expect. Each writes its findings to a file in the run folder, `review.md` or `security.md`, and records its own verdict. Change no code while they work. If the user asks for the CISO, or you notice exposure the script missed, use `raise`.
 2. Wait for all of them, so all findings are fixed in one round. Verify each blocking finding in the code.

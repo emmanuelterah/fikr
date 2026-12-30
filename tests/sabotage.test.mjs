@@ -258,6 +258,68 @@ test('every verdict is in the report, also those that failed', () => {
   assert.match(report, /The checks passed 2 and failed 0 times/);
 });
 
+test('no pass while a task is open: a review is about the finished work', () => {
+  const p = project();
+  p.begin(2);
+  p.write('a.txt', '1');
+  p.ok('check');
+  p.ok('commit', '--message', 'one', '--task', 'T1');
+  p.no(/T2 is still open.*A fail can be recorded at any time/, 'review', 'pass', 'fine');
+  p.no(/T2 is still open/, 'security', 'pass', 'held');
+  assert.match(p.ok('review', 'fail', 'the total is wrong'), /Recorded review: fail/); // sooner is better
+  p.write('a.txt', '2');
+  p.ok('check');
+  p.ok('commit', '--message', 'two', '--task', 'T2');
+  p.ok('review', 'pass', 'fine');
+  p.ok('security', 'pass', 'held');
+  p.ok('finish');
+});
+
+test('the lead cannot shrink the job alone: the reviewer answers for every skipped task', () => {
+  const p = project();
+  p.begin(3, LOW);
+  p.write('a.txt', '1');
+  p.ok('check');
+  p.ok('commit', '--message', 'one', '--task', 'T1');
+  p.no(/usage: skip/, 'skip', 'T2');
+  p.no(/usage: skip/, 'skip', 'T2', 'no');
+  p.no(/T1 is built and committed/, 'skip', 'T1', 'it was too much work');
+  p.ok('skip', 'T2', 'the first task covers it');
+  p.ok('skip', 'T3', 'nobody asked for it');
+  assert.match(p.ok('status'), /\[skipped\] T2: Task 2\. Reason given: the first task covers it/);
+  p.byHand = true;
+  const review = (text) => p.write(path.join(p.run, 'review.md'), `# Round ${Math.random()}\n## The goal\n${text}`);
+  review('Fine.\n');
+  p.no(/T2 {2}Task 2\. Reason given: the first task covers it\n +T3 {2}Task 3/, 'review', 'pass', 'fine');
+  review('T2: true, the export covers it\nT3: ok\n');
+  p.no(/skipped:\n +T3 {2}Task 3[^\n]*\nreview\.md must say/, 'review', 'pass', 'fine');
+  review('- **T2**: true, the export covers it\n- **T3**: the goal does not mention it\n');
+  p.ok('review', 'pass', 'fine');
+  // Another reason is another claim, so what was said about the first one no longer counts.
+  p.ok('skip', 'T3', 'it turned out to be too hard');
+  p.no(/the reviewer has not passed the final code/, 'finish');
+  review('T2: true, the export covers it\nT3: hard or not, the goal does not need it\n');
+  p.ok('review', 'pass', 'fine');
+  const report = p.ok('finish');
+  assert.match(report, /- T2 skipped: Task 2\. Reason given: the first task covers it\n +The reviewer: true, the export covers it\n- T3 skipped: Task 3\. Reason given: it turned out to be too hard\n +The reviewer: hard or not, the goal does not need it/);
+});
+
+test('a skipped task that is built after all is just a finished task', () => {
+  const p = project();
+  p.begin(2, LOW);
+  p.write('a.txt', '1');
+  p.ok('check');
+  p.ok('commit', '--message', 'one', '--task', 'T1');
+  p.ok('skip', 'T2', 'the first task covers it');
+  p.write('a.txt', '2');
+  p.ok('check');
+  p.ok('commit', '--message', 'two', '--task', 'T2');
+  p.ok('review', 'pass', 'fine');
+  const report = p.ok('finish');
+  assert.match(report, /- T2 done: Task 2\n/);
+  assert.doesNotMatch(report, /Reason given/);
+});
+
 test('Fikr changed during a run: the approval was given to other rules', () => {
   const home = temp('fikr copy ');
   for (const d of ['scripts', 'agents', 'reference', 'hooks', 'skills']) fs.cpSync(path.join(path.dirname(FIKR), '..', d), path.join(home, d), { recursive: true });

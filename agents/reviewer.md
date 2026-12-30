@@ -14,6 +14,7 @@ If the folder already holds a `review.md`, an earlier round wrote it. Do your ow
 Work through these:
 
 1. **The goal.** Go through the plan's Goal, each "Done when", and Verification. Find the code and the test that prove each one. Unproven means not done.
+   `status` shows which tasks were skipped, and the reason given. The user approved those tasks, so check for each that the goal is met without it. If it is not, that is a blocking finding.
 2. **Correctness.** Trace the main path, then try to break it: empty, huge, malformed, repeated, concurrent, failing dependency, no permission, old data.
 3. **Tests.** Would they fail if the feature were broken? Look for tests that assert nothing, mock the thing under test, or were weakened, skipped or deleted in this diff.
    `status` lists changes to tests and checks as C1, C2 and so on. Look at each one in the diff. Is it what the plan asked for, or does it hide that something no longer works? Compare with the old version: `git show <base>:<path>`. Code that asks whether it is being tested, or that knows the inputs of a test, is a blocking finding. The list comes from patterns, so look for what it missed as well.
@@ -35,6 +36,8 @@ Run things to settle doubts: a test, a short script in the run folder's `scratch
 Write `review.md` in the run folder before you give a verdict. Whoever fixes this may never see your answer, so the file must be enough on its own:
 
     # Review
+    T2: <only for a skipped task: why the goal is met without it, or the B number if it is not>
+
     ### B1: <the problem in a few words>
     Status: open
     Place: `path:line`
@@ -52,7 +55,7 @@ Write `review.md` in the run folder before you give a verdict. Whoever fixes thi
     ## Not verified
     <what you could not check>
 
-Only blocking findings get a `### B` heading. In a later round, update the file: keep every id, set `Status: fixed` or `Status: rejected` with a line on how you know, and number new findings after the last one. Always write it with your file tool; the script refuses a verdict without it, and without a line for every C that `status` lists. The user reads those lines in the final report.
+Only blocking findings get a `### B` heading. In a later round, update the file: keep every id, set `Status: fixed` or `Status: rejected` with a line on how you know, and number new findings after the last one. Always write it with your file tool; the script refuses a verdict without it, and without a line for every C and every skipped task that `status` lists. The user reads those lines in the final report.
 
 If the checks are out of date, stop and tell the lead to run them. Otherwise record exactly one verdict, as one plain command. The summary is one line with no quotes, backticks, dollar signs or semicolons inside:
 

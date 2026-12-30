@@ -34,7 +34,10 @@ test('a full run: every gate holds, then finish writes the report', () => {
   p.no(/tasks not finished: T2/, 'finish');
   p.ok('skip', 'T2', 'not needed');
   p.no(/reviewer has not passed/, 'finish');
+  p.report('review', 'pass', null, 'Nothing found.\nT2: the first task covers it already\n');
+  p.byHand = true;
   p.ok('review', 'pass', 'looks right');
+  p.byHand = false;
   p.no(/CISO has not passed/, 'finish');
   p.ok('security', 'fail', 'S1 open');
   p.no(/CISO has not passed/, 'finish');
@@ -42,7 +45,7 @@ test('a full run: every gate holds, then finish writes the report', () => {
   p.write('a.txt', '3');
   p.no(/uncommitted changes/, 'finish');
   p.write('a.txt', '2');
-  assert.match(p.ok('finish'), /T2 skipped: Task 2 \(not needed\)/);
+  assert.match(p.ok('finish'), /T2 skipped: Task 2\. Reason given: not needed\n +The reviewer: the first task covers it already/);
   assert.equal(p.git('log', '--format=%s', 'main..HEAD'), 'feat: one (it works)');
   assert.equal(p.git('status', '--porcelain'), '?? "my notes.txt"');
   assert.match(p.ok('status'), /No active/);
@@ -477,7 +480,9 @@ test('calling the CISO in while a slow command runs is not forgotten', () => {
 test('two verdicts recorded at the same moment are both kept', async () => {
   const p = project();
   p.begin();
+  p.write('a.txt', '1');
   p.ok('check');
+  p.ok('commit', '--message', 'one', '--task', 'T1');
   const later = (...a) => new Promise((done) => {
     const child = spawn(process.execPath, [FIKR, ...a], { cwd: p.dir });
     let out = '';
@@ -711,7 +716,9 @@ test('a verdict needs its findings on file, written in this round', () => {
   const p = project();
   p.byHand = true;
   p.begin();
+  p.write('a.txt', '1');
   p.ok('check');
+  p.ok('commit', '--message', 'one', '--task', 'T1');
   const write = (key, text) => p.write(path.join(p.run, `${key}.md`), text);
   p.no(/write the findings to .*review\.md first/, 'review', 'pass', 'fine');
   p.no(/write the findings to .*security\.md first/, 'security', 'pass', 'held');
