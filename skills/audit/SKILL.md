@@ -21,7 +21,7 @@ What is special about this job:
 - The plan covers the findings you recommend fixing now: real harm first, then cheap wins. Name the finding ids in the task titles.
 - In the plan message, show the ranked findings as a numbered table, mark the ones in the plan, and tell the user they can answer with other ids before approving.
 - If nothing serious turns up, say so. Do not pad the list. The user may only want the findings; then they type `/fikr:stop`, and the file stays.
-- Cleaning up must not change behaviour. Where tests do not cover code that will be restructured, the first task adds tests that pin down what it does today.
+- Cleaning up must not change behaviour. Where tests do not cover code that will be restructured, the first task adds tests that pin down what it does today. For more than a small clean-up, recommend `/fikr:refactor`, where the script keeps the old tests as they are.
 
 !`node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" guide`
 

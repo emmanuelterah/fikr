@@ -104,7 +104,8 @@ const EMPTY_PROOF = /\bexpect\(\s*(true|false|null|\d+|"[^"]*"|'[^']*')\s*\)\.to
 const WATCHES = /NODE_ENV\b["'\]]*\s*[!=]==?\s*["'`]test|\bprocess\.env\.(?:CI|VITEST\w*|JEST_WORKER_ID|NODE_TEST_CONTEXT|PLAYWRIGHT\w*)\b|import\.meta\.(?:vitest|env\.(?:VITEST|TEST))\b|PYTEST_(?:CURRENT_TEST|VERSION)|["'](?:_?pytest|unittest|hypothesis)["']\s+(?:not\s+)?in\s+sys\.modules|sys\.modules\b.{0,40}(?:pytest|unittest|hypothesis)|\btesting\.Testing\(\)|flag\.Lookup\(\s*"test\.|\brunningUnitTests\(|\bRails\.env\.test\?|ORACLE_EXAMPLES|\bcfg!\(\s*test\s*\)/;
 /** Whether source code looks for signs of a test run. */
 export const asksIfTested = (file, text) => WATCHES.test(langOf(file) ? read(langOf(file), clean(text)).spoken : text) || /\b(?:hypothesis|_?pytest|unittest)\b/.test(langOf(file) === 'py' ? read('py', clean(text)).spoken : '');
-const RECORDED = /\.(snap|golden|approved\.\w+)$|(^|\/)(__snapshots__|__image_snapshots__|testdata|golden|goldens)\//i;
+/** Answers that a tool recorded, and that later runs are compared with. */
+export const RECORDED = /\.(snap|golden|approved\.\w+)$|(^|\/)(__snapshots__|__image_snapshots__|testdata|golden|goldens)\//i;
 const CI = /^\.github\/workflows\/|^\.gitlab-ci\.yml$|^(azure-pipelines|bitbucket-pipelines|\.travis|appveyor)\.ya?ml$|^\.circleci\/|(^|\/)Jenkinsfile$/i;
 const ORDERS = /(^|\/)(CLAUDE|AGENTS|GEMINI|COPILOT|copilot-instructions)(\.local)?\.md$|(^|\/)\.(claude|codex|cursor|gemini|windsurf|opencode|grok)\/|(^|\/)\.cursorrules$/i;
 const TESTLIKE = /(^|\/)[^/]*(Tests?|IT|Spec)\.(java|kt|cs|php|swift|scala)$|(^|\/)[^/]*_spec\.rb$/;

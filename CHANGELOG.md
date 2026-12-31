@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0
+
+### New
+- `/fikr:refactor` makes code easier to read, change or scale while it keeps doing the same. The script does not let tests from before change, except for their imports and new lines. New tests are committed before the code changes, so that they ran on the old code. The review must name the test that shows the behaviour, and what failed when it was changed in a copy.
+
 ## 0.9.0
 
 ### New

@@ -19,6 +19,7 @@ import { handover, readFirst } from './handover.mjs';
 import { effort, spentLines } from './spent.mjs';
 import { repeated, usesData } from './cost.mjs';
 import { tangled } from './readable.mjs';
+import { difference, moved, showsBehaviour } from './refactor.mjs';
 import { sameOrAbove } from './danger.mjs';
 import { forgotten, openMap } from './map.mjs';
 import * as mapText from './mapText.mjs';
@@ -27,7 +28,7 @@ import { covering, listed, planned, shown, unplanned, wide } from './scope.mjs';
 import { excuse, isSource, judge, language } from './standards.mjs';
 import { AGENTS, HARNESSES, ROOT, agent, guide, names, standards } from './render.mjs';
 
-const KINDS = ['feature', 'fix', 'audit', 'new', 'security', 'verified'];
+const KINDS = ['feature', 'fix', 'refactor', 'audit', 'new', 'security', 'verified'];
 /** Files that list the dependencies of a project. */
 const MANIFEST = /(^|\/)(package\.json|pyproject\.toml|requirements[^/]*\.txt|Cargo\.toml|go\.mod|Gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?|pubspec\.yaml|[^/]+\.csproj)$/i;
 const MAX_REVIEW_FAILS = 3;
@@ -132,7 +133,7 @@ function save(run) {
 }
 function need(stage) {
   const run = findActive(process.cwd());
-  if (!run) refuse('no active run in this project. Start one with /fikr:feature, /fikr:fix, /fikr:audit, /fikr:security, /fikr:verified or /fikr:new.');
+  if (!run) refuse('no active run in this project. Start one with /fikr:feature, /fikr:fix, /fikr:refactor, /fikr:audit, /fikr:security, /fikr:verified or /fikr:new.');
   if (run.broken) refuse(BROKEN[run.broken]);
   if (stage && run.state.stage !== stage) {
     refuse(`this command needs the ${stage} stage, but the run is in the ${run.state.stage} stage. Next: ${nextStep(run.state)}`);
@@ -527,6 +528,21 @@ const needsMistakes = (run) => Boolean(run.state.oracle)
   && changedFiles(run).some((f) => run.state.oracle.files[f] || run.state.oracle.covers.includes(f));
 
 // --- only what the plan names ------------------------------------------------
+/** What the plan of a refactor says about its tests: those that show the behaviour, those of them still to be written, and those from before that must change. */
+function provenBy(root, text) {
+  const files = projectFiles(root);
+  const read = (line) => listed(line, files, root).filter((f, _, all) => !all.some((o) => o !== f && o.endsWith(`/${f}`)));
+  const proven = read(text.match(/^[\s*_-]*Proven by:[\s*_]*(.+)$/im)?.[1] || '');
+  const odd = proven.filter((f) => !showsBehaviour(f) && !f.endsWith('.rs'));
+  if (!proven.length || odd.length) refuse(`${odd.length ? `"Proven by:" names ${odd.join(', ')}, which is no test file. It` : 'the Approach section of a refactor'} needs a line "Proven by: <test files that show what this code does today>". Name those that are there, and new ones that the first task writes when they are not enough.`);
+  const line = text.match(/^[\s*_-]*Changed tests:[\s*_]*(.+)$/im)?.[1] || '';
+  const mayChange = /^\W*(none|no)\b/i.test(line) ? [] : read(line);
+  const lost = mayChange.filter((f) => !files.includes(f));
+  if (lost.length) refuse(`"Changed tests:" names ${lost.join(', ')}, which is not there now. New tests need no mention.`);
+  const mayChangeWhy = line.replace(/\S*[./]\S+/g, '').replace(/^[\s,:;-]+/, '').trim();
+  if (mayChange.length && mayChangeWhy.length < 10) refuse('"Changed tests:" needs a reason after the paths: why these tests cannot stay as they are. The user reads it.');
+  return { proven, unwritten: proven.filter((f) => !files.includes(f)), mayChange, mayChangeWhy };
+}
 /** What this run changed so far, as {status, file}, without the spec that has its own lock. */
 function changesIn({ root, state }, tree) {
   const fields = list(git(['diff', '--name-status', '--no-renames', '-z', state.base, tree], { cwd: root }));
@@ -597,6 +613,31 @@ function keepDefinitions(run) {
   const bad = changes.filter((c) => !known(c) || hollow(c.now || '') === 'does nothing');
   if (bad.length) refuse(`the checks no longer run the way the user approved:\n  ${bad.slice(0, 15).map((c) => c.text).join('\n  ')}\nUndo that, and fix the code instead. If the change is right, use reopen, name the files in a line "Check files: <paths>" in the Verification section, and let the user approve it.`);
 }
+/** The tests from `from` that `tree` holds in another form, as [{was, file, how}]. `code` says whether code from before changed as well. */
+function oldTests(root, from, tree) {
+  const changes = moved(list(git(['diff', '--name-status', '-M30%', '-z', from, tree], { cwd: root })));
+  const tests = changes.filter((c) => c.was && showsBehaviour(c.was));
+  const text = texts(root, tests.flatMap((c) => [`${from}:${c.was}`, ...(c.file ? [`${tree}:${c.file}`] : [])]));
+  const how = tests.map((c) => ({ ...c, how: difference(c.was, text.get(`${from}:${c.was}`) ?? '', c.file ? text.get(`${tree}:${c.file}`) ?? '' : null) }));
+  return { tests: how.filter((c) => c.how !== 'same'), code: changes.some((c) => c.was && isSource(c.was) && !showsBehaviour(c.was)) };
+}
+/** In a refactor, the tests from before show that the code still does the same. So they stay as they are, and new ones run on the old code first. */
+function keepTests({ root, state }, tree) {
+  if (state.kind !== 'refactor') return;
+  const { tests, code } = oldTests(root, 'HEAD', tree);
+  const broken = tests.filter((c) => c.how === 'changed' && !state.mayChange?.includes(c.was));
+  if (broken.length) {
+    refuse(`a refactor keeps the tests that were there, since they show that the code still does the same:\n  ${broken.slice(0, 15).map((c) => `${c.was}: ${c.file ? 'changed' : 'deleted'}`).join('\n  ')}\nUndo that. Only their imports may change, and new lines may be added. When such a test fails, the code does something else now, so correct the code. When a test is tied to an inner detail that has to go, use reopen, name it in a line "Changed tests: <paths>, <why>" in the Verification section, and let the user approve it.`);
+  }
+  const early = [...(state.unwritten || []), ...tests.filter((c) => c.how === 'added').map((c) => c.file)];
+  if (code && early.length) refuse(`these tests must be committed before the code changes, so that they ran on the old code and show what it did: ${[...new Set(early)].slice(0, 15).join(', ')}. Put the code back, run check, and commit the tests alone. A test for something that is new in this refactor belongs in a file of its own.`);
+}
+/** The tests from before the run that a refactor touched after all, as one doubt. */
+function touchedTests({ root, state }, tree) {
+  const { tests } = state.kind === 'refactor' ? oldTests(root, state.base, tree) : { tests: [] };
+  const HOW = { imports: 'imports or comments only', added: 'new lines only', changed: 'changed, as the approved plan allows' };
+  return tests.length ? [{ key: sha(`old tests\0${tests.map((c) => `${c.was}\0${c.file}\0${c.how}`).join('\0')}`), text: `tests from before this refactor that are not the same any more, and must still test the real code: ${tests.slice(0, 12).map((c) => `${c.file || c.was} (${HOW[c.how]})`).join(', ')}${tests.length > 12 ? ` and ${tests.length - 12} more` : ''}` }] : [];
+}
 /** Everything in this run that the plan did not name or that could make the tests prove less, as {key, text}. */
 function doubts(run, tree) {
   const { root, state } = run;
@@ -613,6 +654,7 @@ function doubts(run, tree) {
     ...extras.map((e) => ({ key: sha(`extra\0${e.reason}\0${e.files.join('\0')}`), extra: true, text: `not in the plan: ${e.files.slice(0, 12).join(', ')}${e.files.length > 12 ? ` and ${e.files.length - 12} more` : ''}. Reason given: ${e.reason}` })),
     ...(covered.length ? [{ key: sha(`covered\0${covered.join('\0')}`), text: `git shows no lines of these in a diff, because of how they are stored or because .gitattributes says so, and they must be opened to be read: ${covered.slice(0, 12).join(', ')}${covered.length > 12 ? ` and ${covered.length - 12} more` : ''}` }] : []),
     ...(fresh.length ? [{ key: sha(`fresh\0${fresh.join('\0')}`), text: `how the checks run, written in this run: ${fresh.join('; ')}` }] : []),
+    ...touchedTests(run, tree),
     ...changes.filter((c) => !c.fresh).map((c) => ({ key: sha(`definition\0${c.text}`), text: `how the checks run: ${c.text}` })),
     ...weakened(files.map((c) => ({ ...c, before: text.get(`${state.base}:${c.file}`) ?? null, after: c.status === 'D' ? null : text.get(`${tree}:${c.file}`) ?? '' }))),
   ];
@@ -858,12 +900,13 @@ const isShared = (state) => Boolean(state.data?.writes.length || (state.atOnce &
 /** What a review must show beyond that, because of what the change does. Reading the code is not enough for these: a query can hide in a helper, and a race in the time between two lines. */
 const PROOFS = [
   { key: 'queries', heading: 'Queries', when: (state) => Boolean(state.data?.reads.length), what: 'the test file that counts the queries with few records and again with many, and both counts' },
+  { key: 'same', heading: 'Same behaviour', when: (state) => state.kind === 'refactor', what: 'the test file that shows what the code did before and still does, and which test failed when you changed that behaviour in a copy' },
   { key: 'together', heading: 'At the same moment', when: isShared, what: 'the test file that does the same thing twice at once, and what came out' },
 ];
 const NO_PROOF = /^\W*none needed\b\W*/i;
 /** The proofs that this change needs and the review does not give: a test by its name, or "None needed: <why>". */
 function missingProofs(root, state, report) {
-  const tests = projectFiles(root).filter((f) => isTestFile(f) || f.endsWith('.rs'));
+  const tests = projectFiles(root).filter((f) => showsBehaviour(f) || f.endsWith('.rs'));
   return PROOFS.filter((p) => p.when(state)).filter(({ heading }) => {
     const said = below(report, heading) || '';
     return !(NO_PROOF.test(said) ? substantial(said.replace(NO_PROOF, '')) : substantial(said) && tests.some((f) => said.includes(f)));
@@ -1211,6 +1254,7 @@ const commands = {
     if (!scale || scale.length < 12) refuse('the Approach section needs a line "Scale: <how much there will be, and what the chosen way costs then>", such as "Scale: up to 50,000 orders. Looked up through a Map, so one pass over them". Where size plays no part, write "Scale: does not matter, <why>".');
     const atOnce = text.split(/^## Approach\b.*$/m)[1].split(/^## /m)[0].match(/^[\s*_-]*At once:[\s*_]*([^\s<].*)$/im)?.[1].trim();
     if (!atOnce || atOnce.length < 12) refuse('the Approach section needs a line "At once: <what goes wrong when two requests arrive at the same moment, and what stops it>", such as "At once: two payments could spend the same balance, so one UPDATE checks and lowers it". Where nothing is shared, write "At once: nothing is shared, <why>".');
+    const refactor = state.kind === 'refactor' ? provenBy(root, text) : {};
     const security = text.split(/^## Security\b.*$/m)[1].split(/^## /m)[0];
     const [, level, reason] = security.match(/^[\s*_-]*Risk:[\s*_]*(low|high)\b(?!\s*(?:or|\/)\s*high)[\s*:.,;(\u2013\u2014-]*(.*)$/im) || [];
     if (!level || !reason.trim()) refuse('the Security section needs a line "Risk: low" or "Risk: high", followed by the reason. If in doubt, it is high.');
@@ -1252,7 +1296,7 @@ const commands = {
       if (!/\blake\b.*--wfail/.test(state.checks.spec || '')) refuse('the check named "spec" must run lake build with --wfail.');
       if (!/test_differential/.test(state.checks.oracle || '')) refuse('the check named "oracle" must run tests/test_differential.py.');
     }
-    const patch = { tasks, draft: draft && { hash: draft, covers }, checkFiles, planned: scope.paths, known, research, scale, atOnce, risk: { level: level.toLowerCase(), reason: reason.trim() }, submitted: { at: now(), plan: sha(text) } };
+    const patch = { tasks, draft: draft && { hash: draft, covers }, checkFiles, planned: scope.paths, known, research, scale, atOnce, ...refactor, risk: { level: level.toLowerCase(), reason: reason.trim() }, submitted: { at: now(), plan: sha(text) } };
     Object.assign(state, patch);
     update('plan', ({ state: fresh }) => Object.assign(fresh, patch));
     say(`Plan accepted with ${tasks.length} task(s).`, 'Checks that will gate every commit:', showChecks(state));
@@ -1260,6 +1304,8 @@ const commands = {
       ? `Risk: low (${state.risk.reason}). Tell the user the CISO will not run unless the finished code turns out to touch something sensitive, and that they can ask for him anyway.`
       : `Risk: high (${state.risk.reason}). The CISO will attack the finished code.`);
     say(`Scale: ${scale}`, `At once: ${atOnce}`);
+    if (state.kind === 'refactor') say(`Tell the user: these tests show that nothing changes for those who use the code: ${state.proven.join(', ')}.${state.unwritten.length ? ` Not there yet, so they are written and committed first, on the old code: ${state.unwritten.join(', ')}.` : ''}`);
+    if (state.mayChange?.length) say(`WARNING to pass on to the user: this refactor changes tests that are there now, so these cannot show that the code still does the same: ${state.mayChange.join(', ')}. Reason: ${state.mayChangeWhy}`);
     const packages = scope.paths.filter((f) => MANIFEST.test(f));
     say('Tell the user what the approach rests on. Research:', ...researchLines(research).map((l) => `  ${l}`), ...(research.none && packages.length ? [`  The plan may change ${packages.join(', ')}. If it adds a dependency, that choice was not researched, and the user should know.`] : []));
     if (aside.length) say(`Note: these untracked files of the user changed during planning: ${aside.slice(0, 10).join(', ')}. They are not part of this run. If an agent changed one, restore it now with: git show ${state.startTree.slice(0, 12)}:<path>`);
@@ -1364,6 +1410,7 @@ const commands = {
     const before = candidate(run);
     keepDefinitions(run);
     keepPlan(run, before);
+    keepTests(run, before);
     const began = Date.now();
     const results = await runChecks(run, 'check', long);
     const took = Date.now() - began;
@@ -1415,6 +1462,7 @@ const commands = {
     const short = git(['rev-parse', '--short', 'HEAD'], { cwd: root }).out;
     ({ state } = record((latest) => {
       for (const t of latest.state.tasks) if (task.includes(t.id)) Object.assign(t, { status: 'done', commit: short, reason: undefined });
+      if (latest.state.unwritten) latest.state.unwritten = latest.state.unwritten.filter((f) => !files.includes(f));
       latest.state.ciso = cisoReasons(latest);
       const next = latest.state.tasks.find((t) => t.status === 'todo');
       if (latest.state.step && task.length && next) latest.state.pause = `${task.join(' and ')} ${task.length === 1 ? 'is' : 'are'} committed as ${short}, and ${next.id} comes next.`;

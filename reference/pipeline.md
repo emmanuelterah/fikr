@@ -56,6 +56,7 @@ No project file changes in this stage. Notes and throwaway scripts go in the run
        chosen algorithm or data structure costs then. Or: does not matter, and why>
        At once: <what goes wrong when two requests, clicks or workers arrive at the same moment, and
        what stops it. Or: nothing is shared, and why>
+       Proven by: <test files that show what this code does today>   (only in a refactor)
        Which module holds the rules, the storage, the outside services and the input and output,
        and which way they depend on each other.
        If it writes data: what shares a transaction, what the database itself enforces, and what
@@ -83,6 +84,7 @@ No project file changes in this stage. Notes and throwaway scripts go in the run
        How the whole thing is proven, beyond the single tasks.
        Lint: none, <reason>   (only if no linter runs)
        Check files: <paths>   (only if the work must change how the checks run)
+       Changed tests: <paths>, <why they cannot stay as they are>   (only in a refactor, for tests of inner details)
        Known failures: <check>, <why this work leaves them>   (only for a check that `baseline` saw fail; one line for each)
 
    **Plan the simplest thing that works at that size.** A person has to understand and debug it later. A task that reads a list from a database includes the test that counts its queries, and one that changes something shared includes the test that does it twice at once.

@@ -32,7 +32,11 @@ Work through these:
    - Does it stay fast at the size in the plan's Scale line, and is that line realistic? Look for a query, a search or a sort inside a loop, for lists that are loaded in full, and for a missing index. An entry in `status` that says "work that grows faster than the data" names such places. A few dozen items never matter. When it would be slow at the planned size, that is a blocking finding. A clever algorithm for a handful of items is one to simplify.
    - **Could a stranger fix this at night?** Read each new function once and say what it does. Where you had to read it again, or where a layer, interface, option or trick is there that nobody needs, look for the simpler version. If you can name one that does the same, that is a blocking finding, and you write it down. If you cannot, it is taste. An entry in `status` that says "hard to follow" names places to begin with.
 6. **Verified rules**, if `status` shows a locked Lean spec. Does the code reach its answers by applying the rules, rather than by recognising test inputs? Does the real application call the covered functions, or does it have a second copy of the rules? Is every value checked again where it enters from storage or the network? Judge each missed mistake that `status` lists: harmless, or a gap in the tests.
-7. **Side effects.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map impact <the changed files>`, and `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map uses <name>` for each function whose arguments, result or behaviour changed. Look at the callers. Changes the plan does not cover.
+7. **A refactor**, when `status` says `(refactor)`. It is right only if nobody outside notices it.
+   - The files under "Proven by:" ran on the old code. Do they really show what it did, also when things go wrong? In a copy under `scratch/`, change the behaviour in two or three places that this work moved. A change that no test notices is a blocking finding.
+   - Compare old and new, `git show <base>:<path>`, for what others rely on: routes, exports, options, columns, events, formats, error types and messages, order of results, defaults. Whatever is different is a blocking finding, also when it is better now.
+   - Is the thing that the plan promised to improve really better? Fewer places to look, fewer ideas to know. If it is only different, that is a blocking finding.
+8. **Side effects.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map impact <the changed files>`, and `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map uses <name>` for each function whose arguments, result or behaviour changed. Look at the callers. Changes the plan does not cover.
    An entry in `status` that says "not changed" names files that nearly always changed along with these before. Look at each. Is something missing there now? That is a blocking finding if a user can notice it.
 
 Run things to settle doubts: a test, a short script in the run folder's `scratch/`. Before you report a problem, try to prove yourself wrong. Report only what you can back with a place and a concrete way it fails.
@@ -57,6 +61,9 @@ Write `review.md` in the run folder before you give a verdict. Whoever fixes thi
 
     ## Tests and checks
     C1: <what was changed, and why that is right or needed, or the B number if it is not>
+
+    ## Same behaviour
+    <only when `status` asks for it: the path of the test that shows what the code did and still does, and which test failed when you changed that behaviour in a copy>
 
     ## Queries
     <only when `status` asks for it: the path of the test that counts them, and the count with few records and with many. Or: None needed: <why>>

@@ -52,7 +52,7 @@ export function handover({ state, plan, commits, stat, reads, limits }) {
     '## What shows that it works',
     ...(passed.length ? passed.map((r) => `- ${r.name}: passed${r.known ? `, except for ${count(r.known, 'failure')} from before this work` : ''}`) : ['- This project has no automated checks.']),
     ...state.tasks.map((t) => `- ${t.id} ${t.title}: ${t.status === 'skipped' ? `skipped. ${t.reason}. ` : ''}${state.judged?.[t.id] || 'not judged'}`),
-    ...(state.shown?.queries ? [`- Queries: ${state.shown.queries}`] : []), ...(state.shown?.together ? [`- At the same moment: ${state.shown.together}`] : []),
+    ...(state.shown?.same ? [`- Same behaviour: ${state.shown.same}`] : []), ...(state.shown?.queries ? [`- Queries: ${state.shown.queries}`] : []), ...(state.shown?.together ? [`- At the same moment: ${state.shown.together}`] : []),
     `- Review by a separate agent: ${state.review.summary}${failed.length ? `. ${count(failed.length, 'earlier round')} failed, and the findings were fixed` : ''}`,
     ...(state.security ? [`- Security test by a separate agent, on a local copy: ${state.security.summary}`] : []), '',
     '## What was not shown',
