@@ -86,6 +86,7 @@ export function nextStep(s) {
       : 'Investigate, write plan.md, then run submit.';
   }
   if (s.stuck) return `STUCK: ${s.stuck} Stop and ask the user how to proceed.`;
+  if (s.pause) return `${s.pause} The user goes step by step: show them what this task changed, how to try it, and what to look at. Then end your turn. They type /fikr:resume to go on.`;
   const open = s.tasks.find((t) => t.status === 'todo');
   if (open) return `Build ${open.id}: ${open.title}`;
   const fixes = repair(s);

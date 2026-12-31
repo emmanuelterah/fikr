@@ -283,7 +283,7 @@ function withoutDocstrings(code, spoken) {
   if (/__doc__|\bgetdoc\b/.test(code)) return spoken;
   let depth = 0;
   let seen = 0;
-  return spoken.replace(/^[ \t]*[rRuUbB]{0,2}(?:"""[\s\S]*?"""|\'\'\'[\s\S]*?\'\'\'|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')[ \t]*;?[ \t]*$/gm, (text, at) => {
+  return spoken.replace(/^[ \t]*[rRuUbB]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')[ \t]*;?[ \t]*$/gm, (text, at) => {
     for (; seen < at; seen++) depth += '([{'.includes(code[seen]) ? 1 : ')]}'.includes(code[seen]) ? -1 : 0;
     return depth > 0 || /\\[ \t]*\r?\n$/.test(code.slice(0, at)) ? text : text.replace(/[^\n]/g, ' ');
   });
@@ -361,7 +361,7 @@ export function plant({ dir, env }, oracle, say, limit = 24, budget = 7 * 60 * 1
   const chosen = Array.from({ length: Math.min(limit, all.length) }, (_, i) => all[Math.floor(i * step)]);
   const until = Date.now() + budget;
   const test = () => spawnSync(oracle.checks.oracle, {
-    cwd: dir, shell: true, stdio: 'ignore', timeout: 90000, env: { ...process.env, CI: '1', ORACLE_EXAMPLES: '300', ...env },
+    cwd: dir, shell: true, stdio: 'ignore', timeout: 90000, env: { ...env, ORACLE_EXAMPLES: '300' },
   }).status === 0;
   if (!test()) return { error: 'the differential tests do not pass in a clean copy of the last commit, so nothing can be learned from planted mistakes' };
   let caught = 0;

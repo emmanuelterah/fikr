@@ -317,7 +317,7 @@ export function weigh(r) {
 /** What makes a claim weaker than it looks, in a few words, or an empty list. */
 export function weak(c) {
   const web = c.evidence.filter((e) => e.state === 'confirmed' && e.kind !== 'project');
-  const dates = web.map((e) => when(e.date)).filter((t) => t === t);
+  const dates = web.map((e) => when(e.date)).filter((t) => !Number.isNaN(t));
   return [
     ...(c.confirmed ? [] : [`not confirmed: ${c.evidence.map((e) => e.why).filter(Boolean).join('; ')}`]),
     ...(web.length && web.every((e) => e.date === 'undated' && !LIVE.includes(e.kind)) ? ['no source has a date'] : []),

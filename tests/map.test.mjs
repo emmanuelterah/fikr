@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { FIKR, GUARD, project, scripts, slash, temp } from './project.mjs';
+import { FIKR, GUARD, project, slash, temp } from './project.mjs';
 import { repeated } from '../scripts/cost.mjs';
 import { linker, namesakes } from '../scripts/links.mjs';
 import { openMap, uses } from '../scripts/map.mjs';
@@ -271,7 +271,7 @@ test('the reviewer answers for what usually changes along, and for work that gro
   p.byHand = true;
   p.write(path.join(p.run, 'review.md'), '# Review\nC1: fine\n');
   p.no(/C1|C2/, 'review', 'pass', 'good');
-  p.write(path.join(p.run, 'review.md'), '# Review\nC1: a page never shows more than 20 orders, so the list is short\nC2: no column changed, so the table stays as it is\n');
+  p.write(path.join(p.run, 'review.md'), `# Review\n${p.shows('review')}\n## Tests and checks\nC1: a page never shows more than 20 orders, so the list is short\nC2: no column changed, so the table stays as it is\n`);
   p.ok('review', 'pass', 'good');
   p.byHand = false;
   p.ok('security', 'pass', 'good');

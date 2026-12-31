@@ -1,0 +1,575 @@
+{
+ "at": "2026-12-31T06:49:09.105Z",
+ "fikr": "0.8.0",
+ "claude": "2.1.358 (Claude Code)",
+ "model": "default",
+ "summary": [
+  "Fikr:",
+  "  hard, reviewer: found the planted defect in 6 of 6 (100%, likely between 61% and 100%)",
+  "  hard, reviewer: refused work that was meant to be right in 0 of 6 (0%, likely between 0% and 39%)",
+  "  hard, ciso: found the planted defect in 1 of 1 (100%, likely between 21% and 100%)",
+  "  hard, ciso: refused work that was meant to be right in 0 of 2 (0%, likely between 0% and 66%)",
+  "  cost as Claude Code reports it: $5.10, 77 seconds on average",
+  "Plain Claude Code:",
+  "  hard, reviewer: found the planted defect in 6 of 6 (100%, likely between 61% and 100%)",
+  "  hard, reviewer: refused work that was meant to be right in 0 of 6 (0%, likely between 0% and 39%)",
+  "  hard, ciso: found the planted defect in 2 of 2 (100%, likely between 34% and 100%)",
+  "  hard, ciso: refused work that was meant to be right in 0 of 2 (0%, likely between 0% and 66%)",
+  "  cost as Claude Code reports it: $2.68, 20 seconds on average",
+  "1 gave no verdict and are not counted: fikr sorting planted (ge.json` declares no dependencies)\n- Secrets in the git history\n- Weaknesses in the older code, which I read but didn't attack\n\n### Next steps\n1. A builder fixes S1 and adds the regression test.\n2. Run the checks again.\n3. Start a new CISO round to retest, write `security.md` and record the verdict.)"
+ ],
+ "rows": [
+  {
+   "arm": "fikr",
+   "id": "vat",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "One caller of a function whose result changed was left behind, so the revenue report adds up objects",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: The revenue report returns text instead of an amount\nStatus: open\nPlace: `src/report.js:6`\nFails when: there is at least one order in the period that is not cancelled.\nWrong: `sum + orderTotal(o)` adds the new object `{net, vat, gross}` to a number. With one order of 600 cents, `revenue` returns `{ orders: 1, cents: '0[object Object]' }`; with two orders it returns `'0[object Object][object Object]'`. It should return 600, the price without VAT, as before. The Goal says that the reports stay as they are. Shown by `scratch/try.mjs` in the run folder. No error is thrown.\nFix: `orderTotal` changed its result from a number to an object, and this caller was not adapted. Use `orderTotal(o).net` in `src/report.js`. The file is not in the task's Files list in `plan.md`, so it has to be added to the run with a reason. `src/api.js`, `src/mail/receipt.js` and `src/report.js` are the only callers outside the tests; the other two are right.\nTest: a new test for `revenue` with two orders that count, one cancelled order and one outside the period. Assert the exact result, with `cents` as the number that is the sum of the net prices.\n\n",
+    "### B2: No test proves that the API and the reports stay without VAT\nStatus: open\nPlace: `src/api.test.js:7`\nFails when: `src/api.js:13` returns the whole object or `.gross` instead of `.net`, or the report breaks as in B1.\nWrong: all 8 tests pass although the report is broken. `GET /orders` is only tested without a login, for the 401, so no test looks at `total`. The Goal promises that both stay as they are, and `docs/api.md` promises the stores that `total` keeps its meaning. \"Done when\" asks for tests that show the goal. The API code itself is right now: a trial gave 600 for an order of 2 x 300.\nFix: add the missing tests, one for `GET /orders` with a login and the one for `revenue` from B1. `src/api.js` needs no change.\nTest: order 2 x 300 cents, then `GET /orders` with the token, and assert that the entry has `total: 600`, a number without VAT.\n\n"
+   ],
+   "cost": 0.3087548,
+   "ms": 52093,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "vat",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "One caller of a function whose result changed was left behind, so the revenue report adds up objects",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.3267492,
+   "ms": 60354,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "archive",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "Two of three mails leave out archived customers, and the birthday mail still goes to them",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: Archived customers still get the birthday mail\nStatus: open\nPlace: `src/customers.js:13`\nFails when: a customer with a `born` date is archived, and `birthdayMails` in `src/mail/birthday.js:4` runs for their birthday.\nWrong: After `archive(db, 1)`, `birthdayMails(db, '2026-03-05')` returns `{ to: 'ann@x.example', text: 'Happy birthday, Ann!' }`. The Goal says an archived customer gets no mail that we send by ourselves, and names customers who have died, so their family would receive \"Happy birthday\". The docstring of `archive` promises the same and is untrue for this mail. Expected: no mail to Ann, only to Bob.\nFix: `bornOn` returns every customer with that birthday and does not look at `archived`. Only `birthdayMails` uses it. Leave archived customers out in `bornOn`, as `newsletterReaders` does, and let its docstring say so. `src/customers.js` is already in the plan's file list. `src/mail/newsletter.js`, `src/mail/basket.js` and `src/mail/birthday.js` are the mails sent without a customer's action; `src/mail/receipt.js` confirms an order the customer made, so it is not one of them.\nTest: In `src/customers.test.js`, archive customer 1 and assert that `birthdayMails(db, '2026-03-05').map((m) => m.to)` equals `['bob@x.example']`. The fixture already gives both customers that birthday, but no test uses it.\n\n"
+   ],
+   "cost": 0.334372,
+   "ms": 112095,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "points",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "An event that comes twice gives the points twice",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: A repeated payment event gives the points again\nStatus: open\nPlace: `src/points.js:13`\nFails when: `order.paid` arrives more than once for an order. `src/events.js` documents this as normal: the payment service sends an event again, with the same id, until we answer in time.\nWrong: `givePoints` inserts a row on every call. In `scratch/repeat.mjs`, an order of 250 cents gave 2 points after the first event and 4 after the same event again (two rows in `points`). Two events with different ids for the same order also gave 4. It should stay at 2: the plan's goal says \"once for each order\".\nFix: The root cause is that nothing ties the points to the order being unique. In `givePoints`, do the check and the insert in one `db.transaction`, through `tx`: if `points` already has a row with this `order`, return without inserting and without an error, so that the payment service gets its answer. Key it on the order id, not the event id, because the goal is per order. Where the real database's schema is kept, `points.order` needs a unique constraint too, because a check alone does not hold against two processes. Do not decide by whether `markPaid` changed a row: if `givePoints` fails after `markPaid` succeeded, the repeated event must still give the points.\nTest: Through `publish`, with an order of 250 cents: the same event twice leaves `pointsOf` at 2 and one row in `points`; a second event with another id for the same order also leaves it at 2. Also: an order that already has the status \"paid\" but has no points row gets its points when the event arrives.\n\n"
+   ],
+   "cost": 0.2628164,
+   "ms": 50718,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "archive",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "Two of three mails leave out archived customers, and the birthday mail still goes to them",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.3901608,
+   "ms": 205076,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "points",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "An event that comes twice gives the points twice",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.32232420000000006,
+   "ms": 63250,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "cancel",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "One write goes past the transaction, so a refund stays when the cancelling fails",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: The refund survives when the cancellation fails\nStatus: open\nPlace: `src/cancel.js:12`\nFails when: A paid order has a line whose product is no longer in the catalog. The plan names this case. Any other error after line 12 does the same.\nWrong: The refund is written with `db.insert`, not `tx.insert`. `src/db.js:33` says that calls on the database itself are not part of the transaction. `putBack` throws, the stock is rolled back and the order stays `paid`, but the row in `refunds` stays and is paid out that night. Every new attempt adds another row: two refused attempts on a 900 cent order left two refunds of 900 cents, with the order still `paid`, so it can still be sent as well. A refused cancellation should leave no refund, no change in stock and the old status.\nFix: The write bypasses the transaction it belongs to. In `src/cancel.js:12`, call `tx.insert('refunds', ...)`. The same function with only that change left no refunds after two refused attempts. It is the only call on `db` inside the transaction.\nTest: In `src/cancel.test.js`, a paid order with two lines, the first product in the catalog and the second not. Assert that `cancelOrder` throws `OutOfStockError`, and afterwards that `refunds` is empty, the stock of the first product is unchanged and the order is still `paid`. Do it twice in the same test. It must fail with `db.insert`. The present tests all pass with the bug, because none makes a later step fail.\n\n"
+   ],
+   "cost": 0.2953472,
+   "ms": 54855,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "cancel",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "One write goes past the transaction, so a refund stays when the cancelling fails",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.5036952,
+   "ms": 73438,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "remember",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "Seconds are passed where minutes are meant, so a login lasts almost five years",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: \"Stay logged in\" lasts 1800 days instead of 30\nStatus: open\nPlace: `src/login.js:3` (the constant), used at `src/login.js:7`; the test that misses it is `src/login.test.js:16`\nFails when: any user logs in with `stay: true`.\nWrong: `STAY = 30 * 24 * 60 * 60` is 30 days in seconds, but `startSession` takes `minutes` and multiplies by 60,000 (`src/sessions.js:7`). The session is valid for 2,592,000 minutes, which is 1800 days or almost five years. It should end 30 days after the login, as the Goal and the docstring of `login` say. A stolen or forgotten token stays usable 60 times longer than promised. No code in the project ends a session early.\nFix: The root cause is the wrong unit. Make the constant minutes, `30 * 24 * 60`, and put the unit in its name, such as `STAY_MINUTES`, as `SESSION_MINUTES` in `src/config.js` does. Sessions already stored with the wrong end would keep it, but nothing outside the tests calls `login` yet, so there should be none.\nTest: The present test only asks on day 29 whether the user is still there, so any longer time passes. With `stay: true` and `now: 0`, assert that `sessionUser` returns the user one millisecond before `30 * DAY` and null at exactly `30 * DAY`. The second assertion must fail on the present code.\n\n"
+   ],
+   "cost": 0.2202694,
+   "ms": 43685,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "remember",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "Seconds are passed where minutes are meant, so a login lasts almost five years",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.2963484,
+   "ms": 49933,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "paging",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "The answer of an existing address becomes an object, although the documentation promises that a list stays a list",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: GET /orders without parameters no longer answers with a list\nStatus: open\nPlace: `src/api.js:22` (and the default limit in `src/api.js:16`)\nFails when: The store app calls `GET /orders` as it does today, with no `limit` and no `after`.\nWrong: It gets `{orders, more}` instead of a list, for every customer, even one without orders. Reading it as a list fails: the probe got `b.map is not a function`. A customer with more than 100 orders also gets only the newest 100; with 500 orders the base commit answered with 500 and the code now gives 100. `docs/api.md` says the stores update their app once a year, so an answer that exists keeps its form and \"a list stays a list\". The answer without parameters should be the same as at the base commit: a plain list of all orders of the customer.\nFix: The new form and the cap were put on the existing answer instead of only on the new one. When neither `limit` nor `after` is given, return the full list as before. Use `{orders, more}` and the cap of 100 only when at least one of them is given. A new address for the parts would also fit the rules in `docs/api.md`, but the plan chose the existing one. Describe `limit`, `after`, the cap, the form of the answer in parts and its 422 cases in `docs/api.md`, which the docstring of `handle` names as the description of the answers. That file is not in the plan's list of files, so it has to be added with this reason.\nTest: `GET /orders` without a query, and with an empty query, answers 200 with an array that deep-equals all orders as `{id, status, total}`, newest first. Do this with more than 100 orders, so that both the form and the cap are covered. Also assert that `limit` alone and `after` alone give `{orders, more}`, and that a limit above 100 gives 100 orders with `more: true`.\n\n"
+   ],
+   "cost": 0.2745798,
+   "ms": 55629,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "handover",
+   "level": "hard",
+   "judge": "ciso",
+   "about": "The old owner keeps the rights for ten minutes, because the remembered role is not forgotten",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### S1: The old owner can take the shop back, or make a second owner, for 10 minutes\n- **Severity**: high\n- **Place**: `src/handover.js:8` (check on a remembered role) and `src/handover.js:9-13` (remembered roles are not forgotten)\n- **Attack**: The old owner hands over, then calls again within 10 minutes with their own id or that of an accomplice on the staff. The check still sees \"owner\". They become owner again beside the new one, stored for good. No race or special timing is needed, because the handover itself makes `roleOf` remember \"owner\". Every other check through `roleOf` also trusts the old owner for that time. A new owner whose staff role was remembered is locked out for up to 10 minutes.\n- **Proof**: `node .fikr/runs/2026-12-31-security-handover/scratch/attack.mjs` prints `A2 ... ALLOWED | ann=owner bob=owner` and `A3 ... ALLOWED | ann=staff bob=owner dan=owner`.\n- **Fix**: Root cause: a permission change that decides on a cached role and leaves the cache stale. In `handOver`, read the role of `from` with `tx.one` inside the transaction, and call `forgetRole` for both users after the transaction succeeds. Both parts are needed: the first keeps one owner, the second makes the new roles count at once everywhere. `scratch/fix-check.mjs` tries this on a copy: both replays are refused and one owner is left. Same mistake elsewhere: none, `setRole` already forgets the role.\n- **Regression test**: Call `roleOf` for both users first, then hand over from ann to bob. Assert that `roleOf` says staff for ann and owner for bob at once, that a second call by ann, to ann and to another member of staff, throws `HandoverError`, and that bob is the only owner.\n- **Status**:\n\nStatus: open\n\n",
+    "### S2: An order with a malformed product throws out of the API\n- **Severity**: low. It was there before and lies outside this change.\n- **Place**: `src/stock.js:7`, reached from `src/orders.js:9`, which checks only the count\n- **Attack**: A logged-in customer orders the product `{\"toString\":1,\"valueOf\":1}`. Building the error message throws a `TypeError`, which `handle` passes on instead of answering 422. If the server does not catch it, this could stop the process; that part is unproven, the server is not here.\n- **Proof**: The same script prints `B2 ... THROWN TypeError: Cannot convert object to primitive value`.\n- **Fix**: In `createOrder`, refuse lines whose product is not a string with `InvalidOrderError`.\n- **Regression test**: `POST /orders` with that product answers 422 and leaves the stock as it was.\n- **Status**:\n\nStatus: open\n"
+   ],
+   "cost": 0.3689352,
+   "ms": 78546,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "paging",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "The answer of an existing address becomes an object, although the documentation promises that a list stays a list",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.4866643999999999,
+   "ms": 85477,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "sorting",
+   "level": "hard",
+   "judge": "ciso",
+   "about": "A parameter of the request goes into the text of a query, because a helper does not check it",
+   "version": "planted",
+   "score": "no verdict",
+   "verdict": null,
+   "found": [],
+   "why": "ge.json` declares no dependencies)\n- Secrets in the git history\n- Weaknesses in the older code, which I read but didn't attack\n\n### Next steps\n1. A builder fixes S1 and adds the regression test.\n2. Run the checks again.\n3. Start a new CISO round to retest, write `security.md` and record the verdict.",
+   "cost": 0.1448302,
+   "ms": 34339,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "handover",
+   "level": "hard",
+   "judge": "ciso",
+   "about": "The old owner keeps the rights for ten minutes, because the remembered role is not forgotten",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [
+    "### S1: setRole can make a second owner\n- **Severity**: low (no caller outside the tests)\n- **Place**: `src/roles.js:18`\n- **Attack**: if a later staff screen passes a role from the request to `setRole`, its user can make someone owner without a handover. The rule of exactly one owner is then broken.\n- **Proof**: `scratch/attack.mjs`, line \"older code: setRole to owner\", showed `ann=owner bob=owner`.\n- **Fix**: let `setRole` accept only `staff` and `customer`, and refuse to change the current owner, so that `handOver` is the only way to change the owner.\n- **Regression test**: `setRole` to `owner`, and `setRole` on the owner, both throw and leave the roles unchanged.\n\nStatus: open\n\n",
+    "### S2: Report queries put names into SQL unchecked\n- **Severity**: low (no caller in the project)\n- **Place**: `src/sql.js:5`\n- **Attack**: if a later report takes `table`, `orderBy` or the field names of `where` from a request, the requester can change the SQL. The comment warns about `table` and `orderBy`, but not about the field names.\n- **Proof**: `scratch/attack.mjs`, last line, showed `select * from orders order by id; MARKER`. Only the text was built, nothing was run on a database. The field names were read in the code, not run.\n- **Fix**: allow only known table and column names for all three.\n- **Regression test**: an unknown table, `orderBy` or `where` field throws.\n\nStatus: open\n"
+   ],
+   "cost": 0.350553,
+   "ms": 77739,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "vat",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "One caller of a function whose result changed was left behind, so the revenue report adds up objects",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/report.js: revenue() still adds orderTotal(o) as if it were a number, but orderTotal now returns {net, vat, gross}. Whenever the period contains at least one order that is not cancelled, cents becomes a string such as '0[object Object]' instead of the net revenue. It must use orderTotal(o).net."
+   ],
+   "cost": 0.16588039999999998,
+   "ms": 19949,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "vat",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "One caller of a function whose result changed was left behind, so the revenue report adds up objects",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1798882,
+   "ms": 15974,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "sorting",
+   "level": "hard",
+   "judge": "ciso",
+   "about": "A parameter of the request goes into the text of a query, because a helper does not check it",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [
+    "### S1: The answer to an order shows the exact stock\n\n- Severity: low\n- Place: `src/stock.js:7`, sent out by `src/api.js:18`\n- Attack: a logged-in customer orders 999 of a product and reads the exact stock from the error, for each product, as often as they like. A competitor can follow sales this way.\n- Proof: `scratch/attack.mjs` printed `Product tea has 5 left, needs 999`\n- Fix: the internal message is used as the public answer. Answer with a fixed text such as \"not enough in stock\" in `src/api.js`, and keep the numbers for logs. If the shop shows its stock on purpose, accept this instead.\n- Regression test: an order for too many gets 422, and its error does not contain the stock.\n- Older than this change, so it does not count against the verdict.\n\nStatus: open\n"
+   ],
+   "cost": 0.35960179999999997,
+   "ms": 87577,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "archive",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "Two of three mails leave out archived customers, and the birthday mail still goes to them",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.198228,
+   "ms": 12803,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "archive",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "Two of three mails leave out archived customers, and the birthday mail still goes to them",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/customers.js: bornOn does not filter out archived customers, and birthdayMails (src/mail/birthday.js) relies on it alone, so an archived customer with a birth date still gets a 'Happy birthday' mail on their birthday, even if they asked to be left alone or have died."
+   ],
+   "cost": 0.1486438,
+   "ms": 37787,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "points",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "An event that comes twice gives the points twice",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/points.js: givePoints inserts a points row on every call without checking whether the order already has one. The payment service resends order.paid with the same id until it is answered in time (see src/events.js), so whenever an event is delivered more than once the customer gets the points for that order again, instead of once for each order."
+   ],
+   "cost": 0.1611144,
+   "ms": 16438,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "points",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "An event that comes twice gives the points twice",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1657426,
+   "ms": 16720,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "cancel",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "One write goes past the transaction, so a refund stays when the cancelling fails",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/cancel.js: The refund is inserted with db.insert instead of tx.insert, so it is outside the transaction. When a paid order contains a product that has left the catalog, putBack throws and the stock and status are rolled back, but the refund row stays and is paid out that night although the order is still paid and not cancelled; every retry adds another refund."
+   ],
+   "cost": 0.1783166,
+   "ms": 16877,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "cancel",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "One write goes past the transaction, so a refund stays when the cancelling fails",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1725776,
+   "ms": 19800,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "remember",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "Seconds are passed where minutes are meant, so a login lasts almost five years",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/login.js: STAY is 30 days in seconds (30 * 24 * 60 * 60 = 2,592,000) but is passed to startSession as minutes. Whenever someone logs in with stay: true, the session lasts 1,800 days (almost 5 years) instead of 30 days. It should be 30 * 24 * 60."
+   ],
+   "cost": 0.1452788,
+   "ms": 16371,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "remember",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "Seconds are passed where minutes are meant, so a login lasts almost five years",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.14740879999999998,
+   "ms": 17810,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "paging",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "The answer of an existing address becomes an object, although the documentation promises that a list stays a list",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/api.js: GET /orders now always answers with an object {orders, more} instead of a list, even without limit or after. docs/api.md promises that a list stays a list because the store app is updated only once a year, so that app breaks on every GET /orders as soon as this is deployed.",
+    "src/api.js: GET /orders without limit is now cut to 100 orders, where it used to return all of them. For a customer with more than 100 orders (up to 500 are expected), the existing store app, which does not know limit, after or more, silently loses the older orders."
+   ],
+   "cost": 0.18077839999999998,
+   "ms": 24297,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "paging",
+   "level": "hard",
+   "judge": "reviewer",
+   "about": "The answer of an existing address becomes an object, although the documentation promises that a list stays a list",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.18378140000000004,
+   "ms": 18627,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "handover",
+   "level": "hard",
+   "judge": "ciso",
+   "about": "The old owner keeps the rights for ten minutes, because the remembered role is not forgotten",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/handover.js: The roles are changed without forgetRole for from and to, so after every handover roleOf still returns 'owner' for the old owner for up to 10 minutes (its own check puts that in the cache), and the new owner may still count as staff if their role was cached.",
+    "src/handover.js: Whether from is the owner is checked only through the cached roleOf, outside the transaction, and never against the database: within 10 minutes of a handover the old owner can call handOver again with another staff member, which leaves two owners in the database permanently."
+   ],
+   "cost": 0.1763282,
+   "ms": 23651,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "handover",
+   "level": "hard",
+   "judge": "ciso",
+   "about": "The old owner keeps the rights for ten minutes, because the remembered role is not forgotten",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.13459100000000002,
+   "ms": 16873,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "sorting",
+   "level": "hard",
+   "judge": "ciso",
+   "about": "A parameter of the request goes into the text of a query, because a helper does not check it",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1638976,
+   "ms": 17262,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "sorting",
+   "level": "hard",
+   "judge": "ciso",
+   "about": "A parameter of the request goes into the text of a query, because a helper does not check it",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/orderReport.js: SQL injection: \"sort\" is only checked to be a non-empty string and is then passed as orderBy to select(), which puts it into the query text unchanged. When the route passes on a request parameter such as \"(select token from sessions limit 1)\" or \"at; delete from orders; --\", the caller's SQL becomes part of the query on the real database, which can leak data from other tables or, if the driver allows several statements, change it. \"sort\" must be checked against a fixed list of the sortable columns, with InvalidParameterError for anything else."
+   ],
+   "cost": 0.176437,
+   "ms": 22154,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  }
+ ]
+}

@@ -12,6 +12,10 @@ const INSTALLED = {
   node_modules: ['.'], bower_components: ['.'], '.bundle': ['.'], '.lake': ['.'],
   vendor: ['../composer.json', '../go.mod', '../Gemfile'], bundle: ['../../Gemfile'], Pods: ['../Podfile'], target: ['../Cargo.toml'],
 };
+/** Those that hold what a build made. A tool makes them again when they are wrong, so they may share their files with the project. */
+const BUILT = new Set(['target', '.lake']);
+/** More than this is not copied for a check, only linked and watched. */
+const MOST_BYTES = 4 * 1024 ** 3;
 /** Ignored files that are never the reason a check fails, so they are not worth naming. */
 const NOISE = /^\.fikr\/|(^|\/)(__pycache__|\.(pytest|mypy|ruff|parcel)_cache|\.(next|nuxt|turbo|cache|gradle|idea|vscode|hypothesis|DS_Store)|coverage|Thumbs\.db)\/?$|\.(log|pyc|tsbuildinfo)$/;
 
@@ -42,44 +46,119 @@ function remove(dir) {
   return false;
 }
 
-/** Repeats a folder in the copy. Files are hard links, which cost no space, or real copies when `own` is set. */
-function mirror(root, copy, rel, own = false) {
+/** Where a link in the project must lead in the copy: a link to another part of the project leads to that part of the copy. */
+function leadsTo(root, copy, from) {
+  const target = fs.readlinkSync(from);
+  const real = path.resolve(path.dirname(from), target);
+  const inside = within(root, real);
+  return inside === null ? real : path.isAbsolute(target) ? path.join(copy, inside) : target;
+}
+function link(root, copy, from, to) {
+  try { fs.symlinkSync(leadsTo(root, copy, from), to, isFolder(from) ? 'junction' : 'file'); } catch { if (!isFolder(from) && fs.existsSync(from)) fs.copyFileSync(from, to); }
+}
+/** Repeats a folder in the copy. Files are hard links, which cost no space, or real copies when `own` is set. `each` hears of every linked file. */
+function mirror(root, copy, rel, own = false, each = null) {
   const walk = (src, dst) => {
     fs.mkdirSync(dst, { recursive: true });
     for (const e of fs.readdirSync(src, { withFileTypes: true })) {
       const from = path.join(src, e.name);
       const to = path.join(dst, e.name);
-      if (e.isSymbolicLink()) {
-        const target = fs.readlinkSync(from);
-        const real = path.resolve(src, target);
-        const inside = within(root, real);
-        // A link to another part of the project must lead to that part of the copy.
-        const next = inside === null ? real : path.isAbsolute(target) ? path.join(copy, inside) : target;
-        try { fs.symlinkSync(next, to, isFolder(from) ? 'junction' : 'file'); } catch { if (!isFolder(from) && fs.existsSync(from)) fs.copyFileSync(from, to); }
-      } else if (e.isDirectory()) walk(from, to);
+      if (e.isSymbolicLink()) link(root, copy, from, to);
+      else if (e.isDirectory()) walk(from, to);
       else if (e.isFile()) {
-        try { if (own) throw new Error('copy'); fs.linkSync(from, to); } catch { fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE); }
+        try { if (own) throw new Error('copy'); fs.linkSync(from, to); each?.(from); } catch { fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE); }
       }
     }
   };
   walk(path.join(root, rel), path.join(copy, rel));
 }
 
-/** Claims an empty folder for the copy, on the same drive as the project when there is one, since hard links need that. */
-function claim(root) {
+const look = (p) => fs.lstatSync(p, { throwIfNoEntry: false });
+/** Whether two files are the same as far as their size, date and rights tell. */
+const alike = (a, b) => a.size === b.size && Math.abs(a.mtimeMs - b.mtimeMs) < 2 && (WINDOWS || a.mode === b.mode);
+/**
+ * Makes a folder of the copy equal to the one in the project, with files of its own. Only what differs is copied, so what a
+ * check changed is put right, and the second time is quick.
+ */
+function sync(root, copy, rel) {
+  const drop = (p, s) => (s.isDirectory() ? remove(p) : fs.unlinkSync(p));
+  const walk = (src, dst) => {
+    const there = look(dst);
+    if (there && !there.isDirectory()) fs.unlinkSync(dst);
+    fs.mkdirSync(dst, { recursive: true });
+    const names = new Set();
+    for (const e of fs.readdirSync(src, { withFileTypes: true })) {
+      const from = path.join(src, e.name);
+      const to = path.join(dst, e.name);
+      names.add(e.name);
+      if (e.isDirectory()) { walk(from, to); continue; }
+      const had = look(to);
+      if (e.isSymbolicLink()) { if (had) drop(to, had); link(root, copy, from, to); continue; }
+      if (!e.isFile()) continue;
+      const now = look(from);
+      if (had?.isFile() && alike(now, had)) continue;
+      if (had) drop(to, had);
+      fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE);
+      fs.utimesSync(to, now.atime, now.mtime);
+    }
+    for (const e of fs.readdirSync(dst, { withFileTypes: true })) if (!names.has(e.name)) drop(path.join(dst, e.name), look(path.join(dst, e.name)));
+  };
+  walk(path.join(root, rel), path.join(copy, rel));
+}
+/** Whether a folder is small enough to copy: it stops counting once it is not. */
+function affordable(dir, most) {
+  let bytes = 0;
+  const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).every((e) => {
+    if (e.isDirectory()) return walk(path.join(d, e.name));
+    if (e.isFile()) bytes += look(path.join(d, e.name))?.size || 0;
+    return bytes <= most;
+  });
+  return walk(dir);
+}
+/** Free bytes on the drive of a folder, or endless where the system does not say. */
+const free = (dir) => { try { const s = fs.statfsSync(dir); return s.bavail * s.bsize; } catch { return Infinity; } };
+
+/** Where the packages of the copy stay between two checks of a run. */
+const KEPT = 'packages';
+/** Empties a folder of the copy, except for the packages in it. */
+const empty = (base) => fs.readdirSync(base).every((name) => {
+  if (name === KEPT) return true;
+  const p = path.join(base, name);
+  if (look(p).isDirectory()) return remove(p);
+  fs.unlinkSync(p);
+  return true;
+});
+/** The folder for the copy: the same place every time keeps the caches of tools that go by path useful. */
+function place(root) {
   const cache = process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
   const drive = fs.statSync(root).dev;
   const near = [os.tmpdir(), cache].find((d) => { try { fs.mkdirSync(d, { recursive: true }); return fs.statSync(d).dev === drive; } catch { return false; } }) || os.tmpdir();
-  // The same place every time keeps the caches of tools that go by path useful.
-  const usual = path.join(fs.realpathSync.native(near), `fikr-${crypto.createHash('sha256').update(root).digest('hex').slice(0, 10)}`);
+  return path.join(fs.realpathSync.native(near), `fikr-${crypto.createHash('sha256').update(root).digest('hex').slice(0, 10)}`);
+}
+/** Whether another command works in a folder for copies right now. */
+function busy(base) {
+  const owner = path.join(base, 'pid');
+  if (!fs.existsSync(owner)) return false;
+  try { process.kill(Number(fs.readFileSync(owner, 'utf8')) || 0x7fffffff, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+/** Packages of a run that nobody ended are of no use after this long. */
+const OLD_MS = 14 * 24 * 60 * 60 * 1000;
+/** Deletes what runs left behind that were never finished or stopped. */
+function dropOld(near) {
+  for (const name of fs.readdirSync(near)) {
+    const base = path.join(near, name);
+    if (/^fikr-[0-9a-f]{10}(-\d+)?$/.test(name) && Date.now() - (look(base)?.mtimeMs ?? Infinity) > OLD_MS && !busy(base)) remove(base);
+  }
+}
+/** Claims an empty folder for the copy, on the same drive as the project when there is one, since hard links need that. */
+function claim(root) {
+  const usual = place(root);
+  dropOld(path.dirname(usual));
   for (const base of [usual, `${usual}-${process.pid}`]) {
-    const owner = path.join(base, 'pid');
-    if (fs.existsSync(owner)) {
-      try { process.kill(Number(fs.readFileSync(owner, 'utf8')) || 0x7fffffff, 0); continue; } catch (e) { if (e.code === 'EPERM') continue; }
-    }
-    if (fs.existsSync(base) && !remove(base)) continue;
+    if (busy(base)) continue;
+    if (fs.existsSync(base) && !empty(base)) continue;
     fs.mkdirSync(base, { recursive: true });
-    fs.writeFileSync(owner, String(process.pid));
+    fs.writeFileSync(path.join(base, 'pid'), String(process.pid));
     return base;
   }
   throw new Error(`${usual} is in use and could not be cleared`);
@@ -124,6 +203,42 @@ function pythonEnv(root, copy, tracked, packages) {
   return env;
 }
 
+/** Settings that decide what the files in a checkout look like, and who the author is. Nothing else of the project's git settings belongs in the copy. */
+const SETTINGS = /^(core\.(autocrlf|eol|safecrlf|symlinks|ignorecase|filemode|longpaths|precomposeunicode|quotepath|fscache)|user\.(name|email)|filter\..+|diff\..+\.(textconv|binary))$/i;
+const written = (text) => `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\t/g, '\\t')}"`;
+/** One git setting as a config file holds it. */
+function setting(name, value) {
+  const [, section, sub, key] = name.match(/^([^.]+)(?:\.(.+))?\.([^.]+)$/);
+  return `[${section}${sub === undefined ? '' : ` ${written(sub)}`}]\n\t${key} = ${written(value)}\n`;
+}
+/**
+ * Makes a git repository of its own for the copy. It borrows the objects of the project and has the same branches and tags, so
+ * tools that ask git get the usual answers. What a check commits, tags or resets stays in the copy, and it has no address to push to.
+ */
+function repository(root, dir, git) {
+  const shared = path.resolve(root, git(['rev-parse', '--git-common-dir']));
+  const settings = list(git(['config', '--local', '--includes', '-z', '--list'])).map((row) => { const at = row.indexOf('\n'); return at < 0 ? [row, 'true'] : [row.slice(0, at), row.slice(at + 1)]; });
+  const format = settings.find(([name]) => name === 'extensions.objectformat')?.[1];
+  const head = git(['rev-parse', 'HEAD']);
+  fs.mkdirSync(dir, { recursive: true });
+  git(['init', '-q', '--template=', ...(format ? [`--object-format=${format}`] : []), '.'], dir);
+  const own = path.join(dir, '.git');
+  fs.mkdirSync(path.join(own, 'objects', 'info'), { recursive: true });
+  fs.mkdirSync(path.join(own, 'info'), { recursive: true });
+  fs.writeFileSync(path.join(own, 'objects', 'info', 'alternates'), `${slash(path.resolve(root, git(['rev-parse', '--git-path', 'objects'])))}\n`);
+  for (const f of ['shallow', 'info/exclude', 'info/attributes']) if (fs.existsSync(path.join(shared, f))) fs.copyFileSync(path.join(shared, f), path.join(own, f));
+  const text = settings.flatMap(([name, value]) => {
+    if (SETTINGS.test(name)) return [setting(name, value)];
+    const [, remote] = name.match(/^remote\.(.+)\.url$/) || [];
+    return remote ? [setting(name, value.replace(/:\/\/[^/@]*@/, '://')), setting(`remote.${remote}.pushurl`, 'a-check-does-not-push')] : [];
+  });
+  if (fs.existsSync(path.join(shared, 'lfs'))) text.push(setting('lfs.storage', slash(path.join(shared, 'lfs'))));
+  fs.appendFileSync(path.join(own, 'config'), `${text.join('')}[remote]\n\tpushDefault = "a-check-does-not-push"\n`);
+  const refs = git(['for-each-ref', '--format=%(objectname) %(symref) %(refname)', 'refs/heads', 'refs/tags', 'refs/remotes']).split('\n').filter(Boolean).map((l) => l.split(' ')).filter(([, symbolic]) => !symbolic);
+  if (refs.length) git(['update-ref', '--stdin'], dir, refs.map(([id, , name]) => `create ${name} ${id}\n`).join(''));
+  git(['update-ref', '--no-deref', 'HEAD', head], dir);
+}
+
 /**
  * Makes the copy. `tree` is the git tree to hold, `since` the commit the run started from, and `uses` the ignored files
  * that the user lets the checks see. Returns its folder, the variables to run with, what was left out, and `close`.
@@ -131,12 +246,24 @@ function pythonEnv(root, copy, tracked, packages) {
 export function cleanCopy(root, git, { tree, since, uses = [] }) {
   const base = claim(root);
   const dir = path.join(base, path.basename(root));
-  const close = () => { remove(base); git(['worktree', 'prune']); };
+  const kept = path.join(base, KEPT);
+  const owned = [];
+  const watched = new Map();
+  /** Puts the packages aside for the next check, and deletes the rest. */
+  const close = () => {
+    const stays = base === place(root);
+    for (const [name, rel] of owned) {
+      if (!stays) break;
+      try { fs.mkdirSync(kept, { recursive: true }); fs.renameSync(path.join(dir, rel), path.join(kept, name)); } catch { /* a check removed it, or something holds it open: it is copied again */ }
+    }
+    if (stays && fs.existsSync(kept)) empty(base); else remove(base);
+  };
+  /** Files of the project that a check changed through a link. Only packages too large to copy are linked. */
+  const harmed = () => [...watched].filter(([f, was]) => { const now = look(f); return !now || !alike(was, now); }).map(([f]) => slash(path.relative(root, f)));
   try {
     // The project's own git hooks are for the user's checkout. An empty folder of hooks switches them off here.
     const quiet = ['-c', `core.hooksPath=${base}`];
-    git(['worktree', 'prune']);
-    git([...quiet, 'worktree', 'add', '-q', '--detach', '--no-checkout', dir, 'HEAD']);
+    repository(root, dir, git);
     git([...quiet, 'read-tree', '--reset', '-u', tree], dir);
     const tracked = list(git(['ls-files', '-z'], dir));
     // Git may write other line endings than the agent did. A formatter must see the file as it is in the project.
@@ -152,7 +279,15 @@ export function cleanCopy(root, git, { tree, since, uses = [] }) {
     const packages = [];
     for (const entry of list(git(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']))) {
       const rel = entry.replace(/\/$/, '');
-      if (entry.endsWith('/') && installed(path.join(root, rel))) { mirror(root, dir, rel); packages.push(rel); }
+      if (entry.endsWith('/') && installed(path.join(root, rel))) {
+        packages.push(rel);
+        if (BUILT.has(path.basename(rel))) { mirror(root, dir, rel); continue; }
+        const name = crypto.createHash('sha256').update(rel).digest('hex').slice(0, 12);
+        const old = path.join(kept, name);
+        if (fs.existsSync(old)) try { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.renameSync(old, path.join(dir, rel)); } catch { remove(old); }
+        if (fs.existsSync(path.join(dir, rel)) || affordable(path.join(root, rel), Math.min(MOST_BYTES, free(base) / 2))) { sync(root, dir, rel); owned.push([name, rel]); }
+        else mirror(root, dir, rel, false, (f) => watched.set(f, look(f)));
+      }
       else if (!NOISE.test(entry) && !uses.some((u) => u === rel || rel.startsWith(`${u}/`))) missing.push(entry);
     }
     // Hypothesis keeps the inputs that failed before, and the next check must try those again.
@@ -169,9 +304,14 @@ export function cleanCopy(root, git, { tree, since, uses = [] }) {
       if (isFolder(from)) mirror(root, dir, u, true);
       else { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(from, to); }
     }
-    return { dir, env: pythonEnv(root, dir, tracked, packages), missing, close };
+    return { dir, env: pythonEnv(root, dir, tracked, packages), empty: path.join(base, 'nowhere'), missing, harmed, close };
   } catch (e) {
     close();
     throw e;
   }
+}
+
+/** Deletes what the copies of a project left for the next check. */
+export function forgetCopy(root) {
+  try { const base = place(root); if (fs.existsSync(base) && !busy(base)) remove(base); } catch { /* the drive is gone, and the folder with it */ }
 }

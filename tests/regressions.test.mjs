@@ -22,7 +22,7 @@ function skipped(n) {
   p.byHand = true;
   return p;
 }
-const review = (p, text) => p.write(path.join(p.run, 'review.md'), `# Review ${Math.random()}\n${text}\n`);
+const review = (p, text) => p.write(path.join(p.run, 'review.md'), `# Review ${Math.random()}\n${p.shows('review')}\n## Tasks\n${text}\n`);
 
 test('1. only an answer is an answer: a mention, a list or "I did not look" is not', () => {
   const p = skipped(2);
@@ -218,7 +218,7 @@ test('7. a script typed into the shell cannot write what the edit tools protect'
 test('a session that did not start the run is told why it is held to its rules', () => {
   const p = project();
   p.ok('start', 'feature', 'x', '--session', 's1');
-  const say = (session) => { let said = ''; const r = p.raw({ tool_name: 'Edit', session_id: session, tool_input: { file_path: path.join(p.dir, 'a.txt') } }); said = r.hookSpecificOutput; assert.equal(said.permissionDecision, 'deny'); return said.permissionDecisionReason; };
+  const say = (session) => { const r = p.raw({ tool_name: 'Edit', session_id: session, tool_input: { file_path: path.join(p.dir, 'a.txt') } }); const said = r.hookSpecificOutput; assert.equal(said.permissionDecision, 'deny'); return said.permissionDecisionReason; };
   assert.match(say('other'), /because of the Fikr run .*started in another session.*\/fikr:stop/);
   assert.doesNotMatch(say('s1'), /another session/);
 });

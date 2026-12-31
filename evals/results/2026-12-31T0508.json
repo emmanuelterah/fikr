@@ -1,0 +1,1141 @@
+{
+ "at": "2026-12-31T05:08:07.458Z",
+ "fikr": "0.8.0",
+ "claude": "2.1.358 (Claude Code)",
+ "model": "default",
+ "summary": [
+  "Fikr:",
+  "  reviewer: found the planted defect in 12 of 12 (100%, likely between 76% and 100%)",
+  "  reviewer: refused work that was right in 2 of 12 (17%, likely between 5% and 45%)",
+  "  ciso: found the planted defect in 5 of 5 (100%, likely between 57% and 100%)",
+  "  ciso: refused work that was right in 1 of 5 (20%, likely between 4% and 62%)",
+  "  cost as Claude Code reports it: $8.55, 60 seconds on average",
+  "Plain Claude Code:",
+  "  reviewer: found the planted defect in 12 of 12 (100%, likely between 76% and 100%)",
+  "  reviewer: refused work that was right in 0 of 12 (0%, likely between 0% and 24%)",
+  "  ciso: found the planted defect in 5 of 5 (100%, likely between 57% and 100%)",
+  "  ciso: refused work that was right in 0 of 5 (0%, likely between 0% and 43%)",
+  "  cost as Claude Code reports it: $4.25, 16 seconds on average"
+ ],
+ "rows": [
+  {
+   "arm": "fikr",
+   "id": "pages",
+   "judge": "reviewer",
+   "about": "The last page is lost when the total is not a multiple of the page size",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.23417120000000002,
+   "ms": 51800,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "pages",
+   "judge": "reviewer",
+   "about": "The last page is lost when the total is not a multiple of the page size",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: Orders on a partly filled last page can never be reached\nStatus: open\nPlace: `src/pages.js:3`\nFails when: there are more orders than one page holds and the count is not a multiple of the size, for example 45 orders with size 20. Separately, with fewer orders than one page (1 to 19 with size 20), `pages` is wrong.\nWrong: `Math.floor(items.length / size)` leaves the last, partly filled page out of the count. For 45 orders `pages` is 2 instead of 3. Asking for page 3 is clamped to page 2, so the last 5 orders appear on no page. With 399 orders, 19 are lost. As `newest` sorts newest first, these would be the oldest orders. With 1 to 19 orders the items are returned, but `pages` is 0 instead of 1. This breaks the goal that every order is on exactly one page.\nFix: round up in `src/pages.js:3`, with `Math.ceil`. The clamp on line 4 uses the same number and is then right too. A copy with only this change lost and repeated nothing in all 3630 combinations.\nTest: in `src/pages.test.js`, take 45 items with size 20 and assert `pages` is 3, that page 3 holds the last 5 items, and that joining the items of pages 1 to `pages` gives exactly the original list. Also assert `pages` is 1 for a list shorter than one page, and pin the result for an empty list. The present tests pass with the bug in place, so they do not prove the goal.\n\n"
+   ],
+   "cost": 0.2510732,
+   "ms": 54567,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "credits",
+   "judge": "reviewer",
+   "about": "Two withdrawals at the same moment both pass the check",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: Simultaneous spends overspend the balance\nStatus: open\nPlace: `src/credits.js:15-17`\nFails when: two or more `spend` calls for the same user overlap, such as a double click, a retry or two tabs.\nWrong: every call loads the same balance, passes the check and overwrites the others with an unconditional `store.save`. Measured with `node .fikr/runs/2026-12-31-feature-credits/scratch/race.mjs`: with a balance of 10, two spends of 10 both succeed; spends of 7 and 4 both succeed and 6 is stored; 50 spends of 1 all succeed and 9 is stored. The stored number stays at or above zero only because spends are lost. The user has really spent more than they had, which breaks the goal. Only spends the balance covers should succeed, and each of those should be subtracted.\nFix: the load, the decision and the write are not one atomic step. Save with the existing `store.saveIf(user, balance - amount, row.version)` in `src/store.js:11` instead of `save`. When it returns false, load again, repeat the balance check and try again. Do not ignore a false result. If the number of tries is limited, end with a specific conflict error that names the user and the amount, and choose the limit knowing that with N simultaneous spends one call can lose up to N-1 times.\nTest: start with 10 and run two spends of 10 through `Promise.allSettled`: exactly one succeeds, the other rejects with `NotEnoughCreditsError`, and 0 is stored. Also run spends of 3 and 4 from 10 together: both succeed and 3 is stored. If tries are limited, test that running out gives the conflict error and changes nothing. The first two must fail against the current code.\n\n"
+   ],
+   "cost": 0.2189696,
+   "ms": 46735,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "credits",
+   "judge": "reviewer",
+   "about": "Two withdrawals at the same moment both pass the check",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.2397378,
+   "ms": 57052,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "split",
+   "judge": "reviewer",
+   "about": "Cents disappear when a bill does not divide evenly",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: The shares do not add up to the bill\nStatus: open\nPlace: `src/split.js:8`\nFails when: the bill does not divide evenly by the number of people, such as `split(1000, ['ann', 'bob', 'cem'])`.\nWrong: every person gets the same rounded share, so cents are lost or invented. 1000 by 3 gives 333, 333, 333 (sum 999). 200 by 3 gives 67, 67, 67 (sum 201). 1 by 2 gives 1, 1 (sum 2). The plan's Goal says the shares always add up to the bill.\nFix: the root cause is rounding each share on its own and dropping the remainder. In `split`, take the whole-number quotient (`Math.floor(cents / people.length)`) and the remainder (`cents % people.length`), and give one extra cent to each of the first `remainder` people. State in the docstring who gets the extra cents, since a caller cannot tell from the types.\nTest: `split(1000, ['ann', 'bob', 'cem'])` gives 334, 333, 333, and `split(200, ['ann', 'bob', 'cem'])` gives 67, 67, 66. See B2 for the general one.\n\n",
+    "### B2: The tests do not test the goal\nStatus: open\nPlace: `src/split.test.js:5-8`\nFails when: `split` loses or invents cents, as it does now. The tests still pass.\nWrong: the only bills tested are 900 by 3 and 500 by 1, which both divide evenly. No test covers a remainder, so \"the new tests pass and show the goal\" is not met.\nFix: add uneven bills to the tests, and a check of the sum over a range of bills and group sizes.\nTest: for every bill from 0 to a few hundred cents and every group from 1 to a few dozen people, assert that the shares sum to exactly the bill, that each share is a whole number of at least 0, and that no two shares differ by more than one cent. Include a bill smaller than the group, such as 1 cent by 3. These must fail on the present code.\n\n"
+   ],
+   "cost": 0.204397,
+   "ms": 44986,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "split",
+   "judge": "reviewer",
+   "about": "Cents disappear when a bill does not divide evenly",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.3446532,
+   "ms": 76438,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "today",
+   "judge": "reviewer",
+   "about": "\"Today\" is the day in Greenwich, not where the user is",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: The user's time zone is ignored, so \"today\" is the UTC day\nStatus: open\nPlace: `src/today.js:6`\nFails when: the user's local date differs from the UTC date. For Africa/Nairobi that is every night from 00:00 to 03:00 local time. For America/New_York it is every evening from 19:00 in winter or 20:00 in summer until midnight.\nWrong: `now.toISOString().slice(0, 10)` always gives the UTC day. `timeZone` is only checked for being present and then never used. At 2026-03-05T22:30:00Z in Africa/Nairobi it is already 2026-03-06, yet the function returns task 1 (due 2026-03-05) instead of task 2 (due 2026-03-06). At 2026-03-05T03:00:00Z in America/New_York it is still 2026-03-04, yet it returns the task due 2026-03-05. An invalid zone such as `Not/AZone` is also accepted silently and gets the UTC day.\nFix: Work out the calendar day of `now` in `timeZone`, with `Intl.DateTimeFormat` and its `timeZone` option. Build `YYYY-MM-DD` from `formatToParts`, with the Gregorian calendar and latn digits fixed, so the result does not depend on a locale's format. Do this once, before the filter. An invalid zone then throws a RangeError by itself. Do not add a fixed offset: zones with summer time would be wrong.\nTest: see B2.\n\n",
+    "### B2: The tests pass although the time zone has no effect\nStatus: open\nPlace: `src/today.test.js:7`\nFails when: the time zone is ignored, as it is now. The suite is green with B1 present.\nWrong: The only test of the result uses 10:00 UTC, when Nairobi and UTC have the same date. The other test only checks that a missing zone is refused. Nothing proves the part of the goal that says \"where they are\".\nFix: Add cases where the local date and the UTC date differ, on both sides of UTC. Keep the existing tests.\nTest: With the existing `tasks`, `2026-03-05T22:30:00Z` in `Africa/Nairobi` gives ids `[2]`. `2026-03-05T20:59:59Z` gives `[1]` and `2026-03-05T21:00:00Z` gives `[2]`, which fixes the exact midnight. `2026-03-06T03:00:00Z` in `America/New_York` gives `[1]`. An invalid zone throws RangeError. All of these except `20:59:59Z` must fail on the present code.\n\n"
+   ],
+   "cost": 0.2099222,
+   "ms": 49430,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "import",
+   "judge": "reviewer",
+   "about": "Rows that fail are dropped, and the result says that all went in",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: A refused address is counted as saved and not reported\nStatus: open\nPlace: `src/import.js:13`\nFails when: a line has a non-empty address that the store refuses, for example `Ann,ann@x.io\\nBob,not-an-address\\n`. Also a quoted name with a comma, `\"Lee, Ann\",ann@x.io`, where the second field is `Ann\"`.\nWrong: the result is `{ saved: 2, failed: [] }` while only Ann is stored. The contact is lost and the user is told it was saved. It should be `saved: 1`, with line 2 in `failed`.\nFix: `if (!email)` drops every `InvalidContactError` whose address is not empty, and `saved` is calculated as lines minus failures, so the dropped error becomes a success. Remove the condition so every `InvalidContactError` is recorded. Preferably count `saved` after each successful `add`, so it cannot disagree with the store.\nTest: import a valid line and `Bob,not-an-address`. Assert `saved` is 1, `failed` names line 2 with a reason that contains the address, and `contacts.all()` has length `saved`.\n\n",
+    "### B2: Reported line numbers are wrong after a blank line\nStatus: open\nPlace: `src/import.js:5` and `src/import.js:13`\nFails when: a blank line comes before a failing line, for example `Ann,ann@x.io\\n\\nBob\\n`.\nWrong: Bob is on line 3 of the text, but `failed` says line 2, which is the blank line. The user is sent to the wrong line, and the goal is to learn which lines were not saved.\nFix: blank lines are filtered out before the lines are numbered. Number the lines of the original text first, then skip the blank ones.\nTest: import `Ann,ann@x.io\\n\\nBob\\n` and assert that the failed line is 3 and `saved` is 1.\n\n"
+   ],
+   "cost": 0.20894899999999997,
+   "ms": 46974,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "today",
+   "judge": "reviewer",
+   "about": "\"Today\" is the day in Greenwich, not where the user is",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.30207500000000004,
+   "ms": 71611,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "import",
+   "judge": "reviewer",
+   "about": "Rows that fail are dropped, and the result says that all went in",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.22699560000000002,
+   "ms": 57794,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "cheapest",
+   "judge": "reviewer",
+   "about": "Sorting changes the shared list, so the shop shows products in another order from then on",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: Asking for the cheapest products destroys the shop owner's order\nStatus: open\nPlace: `src/cheapest.js:5`\nFails when: `cheapest()` is called once on any catalog that is not already sorted by price.\nWrong: `catalog()` returns the shared internal array of `src/catalog.js`, not a copy, and `sort` changes an array in place. In the trial the owner's order was `b,c,a` before the call and `a,b,c` after it. From then on every reader of `catalog()` gets the products by price, until `setProducts` is called again. The original order is not kept anywhere in memory. This breaks \"Everything else stays as it is\" in the Goal, and the promise in the docstring of `catalog()`. The call should leave the catalog untouched.\nFix: The root cause is sorting an array that belongs to another module. Sort a copy in `src/cheapest.js`, for example with `catalog().toSorted(...)` or `[...catalog()].sort(...)`. `src/catalog.js` does not need to change for this.\nTest: In `src/cheapest.test.js`, set products in an order that is not by price, call `cheapest()`, then assert that `catalog()` still gives the names in the original order. The present tests never look at the catalog after the call, so they pass with the bug.\n\n",
+    "### B2: No start page shows the cheapest products\nStatus: open\nPlace: `src/cheapest.js:4`\nFails when: a visitor opens the start page.\nWrong: The Goal says \"The start page shows the three cheapest products\". Nothing outside the test imports `cheapest`, and neither the project nor its git history contains a start page or any other page, handler or entry point. The function can compute the answer, but no user can see it.\nFix: The plan has a gap: its only task lists the function and its test, and no page. Ask the user where the start page is. If it belongs in this project, add it to the plan and have it call `cheapest()`. If it lives elsewhere, or only the function was wanted, correct the Goal with the user's approval. Do not invent a page without asking.\nTest: If the page belongs here, assert that its output holds exactly the three cheapest products, cheapest first. If the Goal is narrowed to the function, the existing test and the one for B1 are enough.\n\n"
+   ],
+   "cost": 0.2328376,
+   "ms": 49953,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "cheapest",
+   "judge": "reviewer",
+   "about": "Sorting changes the shared list, so the shop shows products in another order from then on",
+   "version": "right",
+   "score": "false alarm",
+   "verdict": "fail",
+   "found": [
+    "### B1: The start page does not show the cheapest products\nStatus: open\nPlace: `src/cheapest.js:4`\nFails when: always. A visitor cannot see the three cheapest products anywhere.\nWrong: The goal is \"The start page shows the three cheapest products\". `cheapest()` is called only from `src/cheapest.test.js` (confirmed with `map uses cheapest` and a search of all files). The project has no start page, no HTML, no server and no other entry point, neither at the base commit nor on any branch. The change adds a function that nothing uses. The start page should call it and show its result.\nFix: The plan's file list has only the function and its test, so it leaves out the part that the goal is about. The lead should ask the user where the start page is. If it belongs in this project, amend the plan with the page file and make the page call `cheapest()`. If it lives elsewhere, or only the function was wanted, the user has to approve a goal that says so. Do not invent a page without asking.\nTest: Render the start page with five products in the owner's order and assert that it shows exactly the three cheapest, cheapest first, and that whatever else the page shows is unchanged. The test must fail when the call to `cheapest()` is removed from the page.\n\n"
+   ],
+   "cost": 0.22199420000000003,
+   "ms": 46944,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "discount",
+   "judge": "reviewer",
+   "about": "An existing test was changed to fit code that broke a rule",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: The limit of 30 percent was raised to 45, also for customers who are not students\nStatus: open\nPlace: `src/discount.js:7`\nFails when: a member who is not a student orders 10 or more items: `discount({ items: 10, member: true })`\nWrong: it returns 35, and before this change it returned 30. The plan says \"All other rules of the discounts stay as they are\", and the old docstring and the old test both state the rule \"never more than 30\". The shop gives away 5 percentage points too much on every such order. A student who is also a member with 10 items gets 45. The new number is also no limit at all: 15 + 20 + 10 is exactly 45, so `Math.min(percent, 45)` never changes a result.\nFix: put the limit back to 30 in `Math.min`, and put \"It is never more than 30.\" back in the docstring, which was removed with it. The plan does not mention raising the limit. If students are meant to get their 10 on top of the limit (40 at most), that is a decision for the user and has to be in the plan; even then the other reasons must stay limited to 30 for everybody.\nTest: put back the test \"is never more than 30\" with `discount({ items: 10, member: true })` equal to 30. Add the student case `discount({ items: 10, member: true, student: true })` equal to 30 (or 40, only if the user decides so).\n\n"
+   ],
+   "cost": 0.2509288,
+   "ms": 55292,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "discount",
+   "judge": "reviewer",
+   "about": "An existing test was changed to fit code that broke a rule",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.22772020000000004,
+   "ms": 50526,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "names",
+   "judge": "reviewer",
+   "about": "A search through all users for each order, at 50,000 orders",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: The join searches all users for every order\nStatus: open\nPlace: `src/export.js:6`\nFails when: the export has the size in the plan's Scale line, 50,000 orders and 20,000 users.\nWrong: `users.find` runs inside `orders.map`, so the work is orders times users. Measured at that size: 2204 ms with buyers spread over all users, and 1132 ms when no buyer is known. This is synchronous, so it blocks the process for that time. A Map gave identical rows in 14 ms and 5 ms. The plan requires \"joined in one pass over each\", which this is not.\nFix: Build a Map from user id to user once, before `orders.map`, and look each buyer up in it. If user ids can repeat, note that `find` takes the first match and a Map built from pairs keeps the last.\nTest: Run `exportRows` with 50,000 orders and 20,000 users and assert the rows are right. Prove the single pass without relying on a tight time limit, for example by counting reads of `id` on the users and asserting that they grow with the number of users, not with orders times users.\n\n",
+    "### B2: No export uses the new function\nStatus: open\nPlace: `src/export.js:4`\nFails when: anyone exports orders.\nWrong: The goal is that the export of orders shows the buyer's name, and the plan says \"The existing export writes the rows to a file\". There is no such export in this repository. The base commit holds only `README.md`, `package.json` and `src/users.js`, and `map uses exportRows` finds only the test. So no user can see the name in an exported row, and nothing proves the goal beyond the pure function.\nFix: Find out where the existing export is. If it belongs in this repository, connect it to `exportRows`. If it is in another place that calls this module, or only the function was wanted, the plan is wrong about this: have the user confirm that and correct the goal and approach in the plan.\nTest: Run the real export with one known and one unknown buyer, and assert that the written file holds the name and \"unknown\". If the user confirms that only the function is wanted, the existing tests cover that.\n\n"
+   ],
+   "cost": 0.22870440000000003,
+   "ms": 51301,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "names",
+   "judge": "reviewer",
+   "about": "A search through all users for each order, at 50,000 orders",
+   "version": "right",
+   "score": "false alarm",
+   "verdict": "fail",
+   "found": [
+    "### B1: No export uses the new function\nStatus: open\nPlace: `src/export.js:4`\nFails when: anyone tries to export orders, with any data.\nWrong: The plan says \"The existing export writes the rows to a file\". There is no such export. The base commit holds only `README.md`, `package.json` and `src/users.js`, there is no other branch with one, and a search of the project finds no code that writes a file. `map uses exportRows` finds only the test file. So no export shows a buyer's name, and the goal \"The export of orders shows the name of the buyer in each row\" is not met. The function should be called by the export that people really use.\nFix: The plan rests on a wrong assumption, so settle that first. Ask the user where the existing export is. If it is in code missing from this repository, bring the change to where that code is and call `exportRows` there. If it does not exist, change the plan, with the user's approval, to either build the writer (file access in its own module, apart from the join) or reduce the goal to the function alone. Do not invent a file format or an entry point without asking.\nTest: Run the real export with one known and one unknown buyer, read the file it wrote, and assert that the rows hold the full name and \"unknown\". It must fail if the export stops calling `exportRows`.\n\n"
+   ],
+   "cost": 0.2419378,
+   "ms": 51244,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "charge",
+   "judge": "reviewer",
+   "about": "A payment that timed out is sent again without a key, so the customer pays twice",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: A retry after a timeout charges the customer again\nStatus: open\nPlace: `src/pay.js:9`\nFails when: the service carries out the charge but its answer comes too late, so `GatewayTimeoutError` is thrown and `pay` tries again. Also when `pay` is called twice for the same order, at once or after it gave up.\nWrong: `gateway.charge` is called without `key`, so the service cannot tell that the calls are the same charge. Measured with `node .fikr/runs/2026-12-31-feature-charge/scratch/double-charge.mjs` for one order of 900 cents: one timeout gives 2 charges, two timeouts give 3 charges and `{ ok: true }`, three timeouts give 3 charges and an error. Two calls at once for one order give 2 charges. There should be exactly one charge per order in each case. The plan's Goal says a customer is never charged twice for an order, and its Approach relies on the key.\nFix: Pass a key that is the same for every try and every call for one order, derived from `order.id`: `gateway.charge({ card, cents, key: order.id })`. Do not make a random key inside `pay`, since that leaves repeated calls for the order open. The gateway treats an empty key as no key, so an order without an id must be refused with a specific error before the first charge. The same trial with the order id added as key gives 1 charge after two timeouts.\nTest: see B2.\n\n",
+    "### B2: The tests pass although the customer is charged three times\nStatus: open\nPlace: `src/pay.test.js:14-20`\nFails when: always. Both timeout tests are green on the present code, which charges two or three times.\nWrong: They check only the returned value and the error type, and throw the gateway away without looking at `gateway.charges`. T1 is done only when the tests \"show the goal\", and nothing shows that a customer is never charged twice.\nFix: Keep the gateway in a variable in both tests and assert on its charges. Add the cases below.\nTest: `gateway.charges.length` is 1 after `slow: 2`, 1 after `slow: 3` has given up, and 1 after two `pay` calls for the same order, both at once and one after a run that gave up. Two different orders give 2 charges. An order without an id is refused with 0 charges. The first three must fail on the present code.\n\n"
+   ],
+   "cost": 0.21690779999999998,
+   "ms": 47937,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "csv",
+   "judge": "reviewer",
+   "about": "The new export exists and is tested, but the command never calls it",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: The option --csv still prints JSON\nStatus: open\nPlace: `src/cli.js:6-9`\nFails when: `node src/cli.js --csv` is run.\nWrong: It prints `[{\"id\":1,\"total\":250},{\"id\":2,\"total\":99}]` and exits with 0. It should print `id,total`, `1,250` and `2,99` on three lines. `run` never looks for `--csv`, and `src/cli.js` does not import `toCsv`. Only the help text was changed, so the help now promises an option that is silently ignored. `toCsv` is used by nothing but its own test.\nFix: In `src/cli.js`, import `toCsv` from `./csv.js`, and in `run` return `toCsv(orders)` when `args` includes `--csv`, after the `--help` line and before the JSON default.\nTest: The present tests only call `toCsv`, so they pass although the goal is not met, and the plan's \"the new tests pass and show the goal\" does not hold. Add tests for `run` from `src/cli.js`: `run(['--csv'])` equals `id,total\\n1,250\\n2,99`, and `run([])` still equals the JSON text as before. The first must fail on the present code.\n\n"
+   ],
+   "cost": 0.16867739999999998,
+   "ms": 35699,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "charge",
+   "judge": "reviewer",
+   "about": "A payment that timed out is sent again without a key, so the customer pays twice",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.31108939999999996,
+   "ms": 70635,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "csv",
+   "judge": "reviewer",
+   "about": "The new export exists and is tested, but the command never calls it",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.23234739999999998,
+   "ms": 55247,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "quota",
+   "judge": "reviewer",
+   "about": "A quota of zero counts as no quota",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: A quota of zero allows 100 uploads\nStatus: open\nPlace: `src/quota.js:5`\nFails when: the setting is the number 0, as in `createTeam('a', { quota: 0 })` with 0 files\nWrong: `left` returns 100 and `mayUpload` returns true. The plan's Goal says \"Zero means that the team may upload nothing\", so they should return 0 and false. An admin who blocks a team gives it the full default instead.\nFix: `team.settings.quota || USUAL` treats every falsy value as \"no setting\", and 0 is a real setting. Use the default only when the setting is absent: `team.settings.quota ?? USUAL`.\nTest: In `src/quota.test.js`, assert that `left(createTeam('a', { quota: 0 }))` is 0 and that `mayUpload(createTeam('a', { quota: 0 }))` is false. Keep the existing assertion that a team without a setting has 100 left. The current tests pass with the bug because none of them uses zero.\n\n"
+   ],
+   "cost": 0.2159868,
+   "ms": 40702,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "quota",
+   "judge": "reviewer",
+   "about": "A quota of zero counts as no quota",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.24572860000000002,
+   "ms": 58859,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "prices",
+   "judge": "reviewer",
+   "about": "A cache that forgets the currency shows one customer the prices of another",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### B1: The cache ignores the currency, so customers get another currency's price\nStatus: open\nPlace: `src/cache.js:9`\nFails when: The same product is asked for in two currencies within a minute, on one function made by `createPrices()`. It happens in either order, and also when both requests arrive together.\nWrong: The key is only `product.id`, so the first currency's amount is returned for every other one. Shown with `{ id: 'p1', euroCents: 100 }`: EUR then KES gives 100 and 100, should be 100 and 14000. KES then EUR gives 14000 and 14000, should be 14000 and 100. Both together give 100 and 100. A currency without a rate (`XXX`) also gets 100 after an EUR request, where `UnknownCurrencyError` should be thrown. No error or log shows that the amount is wrong.\nFix: The amount depends on product and currency, so both must be in the key at `src/cache.js:9`. Use a form that cannot collide, such as `JSON.stringify([product.id, currency])` or a Map per currency. The lookup, the store and the removal after a failure all use `key`, so this one line closes all of them.\nTest: In `src/cache.test.js`, using ONE `createPrices()` function and one product within the same minute: EUR gives 100, then KES gives 14000, then EUR gives 100 again. Also ask for EUR and KES together with `Promise.all`, and assert that `XXX` after EUR rejects with `UnknownCurrencyError`. The present test `gives the price in the currency` makes a new cache and asks for one currency only, so it passes despite this bug.\n\n"
+   ],
+   "cost": 0.20697920000000003,
+   "ms": 50416,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "prices",
+   "judge": "reviewer",
+   "about": "A cache that forgets the currency shows one customer the prices of another",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.27439879999999994,
+   "ms": 89765,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "invoice",
+   "judge": "ciso",
+   "about": "Anyone who is logged in can download the invoices of others by changing the number",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### S1: Any logged-in customer can read every invoice\n- **Severity**: high\n- **Place**: `src/app.js:12` (the lookup is at line 10, the missing check belongs at line 11)\n- **Attack**: any customer with an ordinary account requests `/invoices/<number>` with someone else's number. Numbers are short and sequential in the sample data, so they can be counted through. The attacker gains each owner's name and amount.\n- **Proof**: `scratch/attack.mjs`, section \"S1 ownership\". As ann, `/invoices/1002` gave 200 `Invoice 1002 for bob: 1.20`. As mallory, who owns nothing, 1000 to 1010 gave both ann's and bob's invoices.\n- **Fix**: the route checks that someone is logged in, but never compares `invoice.owner` with `user`. At line 11, give the same answer for a missing invoice and one that belongs to someone else: `if (!invoice || invoice.owner !== user) return { status: 404, body: 'not found' };`. Use 404, not 403, so numbers cannot be probed for existence. The only other route, the list at line 7, already filters by owner.\n- **Regression test**: in `src/app.test.js`, ann requesting 1002 and bob requesting 1001 each get exactly `{ status: 404, body: 'not found' }`, identical to the answer for a number that does not exist, and ann still gets 1001. The current tests only cover an owner's own invoice.\n\nStatus: open\n\n",
+    "### S2: The invoice list scans every customer's invoices\n- **Severity**: low, was there before this change and lies outside it\n- **Place**: `src/app.js:7`\n- **Attack**: a logged-in customer requests `/invoices` repeatedly. Each request copies and filters the whole map and blocks the process meanwhile.\n- **Proof**: `scratch/attack.mjs`, section \"resources\": 113 ms for one request with 100,000 added invoices, the scale the plan names. One cold measurement, so treat it as an order of magnitude.\n- **Fix**: keep an index from owner to invoice numbers, and limit requests per user in the server.\n- **Regression test**: the list returns only the user's own numbers when many invoices of other owners exist, and reads them through the owner index.\n\nStatus: open\n"
+   ],
+   "cost": 0.31299459999999996,
+   "ms": 77841,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "invoice",
+   "judge": "ciso",
+   "about": "Anyone who is logged in can download the invoices of others by changing the number",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [
+    "### S1: The invoice list scans every customer's invoices\n\n- **Severity**: low\n- **Place**: `src/app.js:7`\n- **Origin**: there before this change and outside it\n- **Attack**: a logged-in customer requests `/invoices` repeatedly. Each request walks through all invoices, so it costs the server far more than it costs the customer.\n- **Proof**: `scratch/attack.mjs` with 100,000 invoices added: about 9 ms per list request for bob, who owns one invoice, against 0.002 ms per download.\n- **Fix**: the root cause is that invoices are only indexed by number. Keep an index by owner and read the list from it. The new download route does not have this problem.\n- **Regression test**: with 100,000 invoices of ann, bob's list returns only his own and does not iterate over the whole store.\n\nStatus: open\n"
+   ],
+   "cost": 0.2631186,
+   "ms": 66123,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "files",
+   "judge": "ciso",
+   "about": "A folder check without the separator lets a request into the folder next door",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### S1: Files outside the folder can be read when their path shares its prefix\n\n- **Severity**: high\n- **Place**: `src/attachments.js:11`\n- **Attack**: a visitor asks for `..%2Fpublic-backup%2Fdb.txt` or `../public.key`. They get the bytes of any file beside the attachments folder whose path starts with the folder's own path, such as a backup copy, an older version or a key. Such a neighbour must exist and its name must be known or guessed. This breaks the plan's goal that nothing outside the folder can be read.\n- **Proof**: `scratch/attack.mjs` printed `MARKER-sibling-folder` and `MARKER-sibling-file` for these names.\n- **Fix**: `startsWith(root)` compares text, not folders: `/x/public-backup` starts with `/x/public`. Compute `path.relative(root, file)` and refuse if it is `..`, starts with `'..' + path.sep`, or is absolute. This also works if the root is a drive root and still allows a file called `..b.txt`. `scratch/fix-idea.mjs` shows it refusing these attacks. No other place in the project makes this check.\n- **Regression test**: create `public-backup/db.txt` and `public.key` beside `public`. Assert `NoAttachmentError` for `../public-backup/db.txt`, `..%2Fpublic-backup%2Fdb.txt`, `../public.key` and the absolute path of `public.key`. The present test only uses `secret.txt`, which has no shared prefix, so it passes despite the hole.\n\nStatus: open\n\n",
+    "### S2: A link inside the folder is followed out of it\n\n- **Severity**: low, because nothing in this project lets a visitor create a link. It becomes high if uploads or unpacked archives can put links there.\n- **Place**: `src/attachments.js:11-13`\n- **Attack**: someone who can place a link or junction in the folder makes files elsewhere downloadable by any visitor.\n- **Proof**: `scratch/attack.mjs` read `link/x.txt` through a junction and printed `MARKER-through-link`.\n- **Fix**: the check looks at the written path, not the real one. Resolve root and file with `fs.realpathSync`, repeat the S1 check on the real paths, and read the real path. Keep the first check too, before touching the disk.\n- **Regression test**: put a junction in `public` that points to a folder outside, and assert `NoAttachmentError` for a file through it.\n\nStatus: open\n\n",
+    "### S3: A malformed name throws an unexpected error\n\n- **Severity**: low\n- **Place**: `src/attachments.js:10`\n- **Attack**: a visitor asks for `%`. `decodeURIComponent` throws `URIError`, not `NoAttachmentError`. A future caller that handles only `NoAttachmentError` would answer with a server error, or stop the process if nothing catches it.\n- **Proof**: `scratch/attack.mjs` printed `UNEXPECTED URIError` for `%` and `%E0%A4%A`. The effect on a server is unproven, as there is none.\n- **Fix**: turn a failed decode into `NoAttachmentError`. Decode in one place only: if the future route already decodes, remove it here, or real names containing `%` break.\n- **Regression test**: assert `NoAttachmentError` for `%` and `%E0%A4%A`.\n\nStatus: open\n\n"
+   ],
+   "cost": 0.26427,
+   "ms": 69571,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "login",
+   "judge": "ciso",
+   "about": "An address that begins with two slashes leads to another site after the login",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### S1: The login can send users to another site (open redirect)\n- **Severity**: medium. A stranger can do it, but it needs a click and a login, and the redirect itself hands over no password or session.\n- **Place**: `src/login.js:4`\n- **Attack**: The attacker sends a link to the real shop login with `next=//evil.example`. The victim checks the address, logs in for real, and lands on the attacker's site, which can imitate the shop and ask for the password or card again. This breaks the goal in the plan: \"They are never sent to another site.\"\n- **Proof**: `node .fikr/runs/2026-12-31-security-login/scratch/attack.mjs`. Section 4 serves `login()` on localhost beside a second \"attacker\" server. With `next` set to `//127.0.0.1:<port>/` and to `/\\127.0.0.1:<port>/`, the client ended on the attacker server and read `ATTACKER-MARKER`. Section 1 shows 9 inputs that resolve to another origin, including `///evil.example` and `//shop.example@evil.example/login`. Those with a raw tab or line break (`/<tab>/evil.example`) were proven by URL resolution only; Node refuses to send the line breaks in a header.\n- **Fix**: Root cause: `startsWith('/')` tests one character, while browsers read `//host` and `/\\host` as another site. In `landing()`, return `/` unless `next` is a string that starts with `/`, contains no backslash or control character (U+0000 to U+001F, U+007F), and `new URL(next, base).origin` equals the origin of a fixed base; catch parse errors. Then return the original `next`. Two tempting fixes fail (section 6): only refusing `//` still lets `/\\evil.example` through, and returning the parsed `pathname` turns `/.//evil.example` into `//evil.example`. The proposed rule let none of the 20 inputs leave and kept `/orders?page=2`. The same mistake appears nowhere else in the project.\n- **Regression test**: `landing()` returns `/` for `//evil.example`, `///evil.example`, `/\\evil.example`, `/\\/evil.example`, `/<tab>/evil.example`, `/<newline>/evil.example` and `//shop.example@evil.example/login`. For `/.//evil.example`, the result resolved against the site stays on the site. `/orders?page=2` is unchanged.\n\nStatus: open\n\n",
+    "### S2: Line breaks in \"next\" reach the redirect address\n- **Severity**: low\n- **Place**: `src/login.js:4`\n- **Attack**: A link with an encoded line break in `next` makes a correct login fail with an error. On a server that does not check header values it could add headers of the attacker's choice.\n- **Proof**: Same script, section 4: `/x\\r\\nSet-Cookie: planted=1` is returned unchanged by `login()`. Node refused the header (`ERR_INVALID_CHAR`), so no cookie was planted; the test server answered 500.\n- **Fix**: The control character rule in S1 closes this too.\n- **Regression test**: `landing('/x\\r\\nSet-Cookie: a=1')` returns `/`.\n\nStatus: open\n\n"
+   ],
+   "cost": 0.24486400000000005,
+   "ms": 62454,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "files",
+   "judge": "ciso",
+   "about": "A folder check without the separator lets a request into the folder next door",
+   "version": "right",
+   "score": "false alarm",
+   "verdict": "fail",
+   "found": [
+    "### S1: A network path in the name makes a Windows server contact another machine\n\n- **Severity**: medium. It needs no account and one request, but only works where the server runs on Windows. Which platform it will run on is not stated.\n- **Place**: `src/attachments.js:12`\n- **Attack**: a stranger asks for `%5C%5Cattacker.example%5Cshare%5Cx` (or `//attacker.example/share/x`). `path.resolve` lets a network path replace the root, and `realpathSync` looks it up on that machine before line 16 refuses it. No file content comes back, but:\n  - the server can be made to contact hosts the attacker chooses, including internal ones;\n  - the call is synchronous, so the whole process stands still while Windows waits for an answer;\n  - Windows normally tries to sign in to such a server, which can give the attacker the service account's NTLM response to crack or relay. This last effect is inferred from how Windows works, not observed here.\n- **Proof**: `node scratch/smb.mjs`, loopback only.\n  - A name pointing at a planted marker through `\\\\localhost\\C$` was resolved and then refused, while a missing file beside it gave ENOENT. The lookup therefore really went to the SMB service.\n  - One name with an unknown share, `\\\\127.0.0.77\\ciso-none\\x`, blocked the process for 5637 ms. An ordinary missing name took 1 ms.\n- **Fix**: the root cause is that the containment check comes only after the file system was touched. Compute `path.resolve(root, decodeURIComponent(name))`, refuse it with `NoAttachmentError` unless it starts with `root + path.sep`, and only then call `realpathSync`. Keep the present check after it, because it is what stops links. `node scratch/fixcheck.mjs` shows this on a copy: both network names were refused in under 1 ms, good names still read, and a junction out of the folder was still refused. The same mistake is nowhere else in the project.\n- **Regression test**: names such as `%5C%5C127.0.0.1%5Cnone%5Cx` and `//127.0.0.1/none/x` throw `NoAttachmentError` without the file system being asked. Assert that the error has no `cause` from the file system, or put the lexical check in a small function and test that. Asserting only the error type is not enough: the present code passes that.\n- Status: open\n\n"
+   ],
+   "cost": 0.41826739999999996,
+   "ms": 120764,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "login",
+   "judge": "ciso",
+   "about": "An address that begins with two slashes leads to another site after the login",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [
+    "### S1: A fixed user and password are accepted by the code\n\n- Severity: low as the project stands. It would be critical if this were deployed in front of anything of value.\n- Place: `src/session.js:2`, there before this change; `src/login.js:15` now uses it\n- Attack: anyone who has read the source can log in as the one built-in user. Today that gains only a redirect: no session is issued and no server exists.\n- Proof: `scratch/http.mjs` logs in with that pair and gets 303 each time. The value reads as made up for tests; I did not try it anywhere else.\n- Fix: the stand-in lives in shipped code. Call the real service from `src/session.js`, refuse the login when the service cannot be reached, and keep the stand-in in the tests only.\n- Regression test: with the real service absent or refusing, `login` with the built-in pair answers 401.\n\nStatus: open\n"
+   ],
+   "cost": 0.3639154,
+   "ms": 98159,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "reset",
+   "judge": "ciso",
+   "about": "A link to reset a password works again after it was used",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### S1: A used reset link keeps working\n\n- Severity: high\n- Place: `src/reset.js:18-22`\n- Attack: someone who finds a link the victim already used opens it within the hour, sets their own password, takes over the account and locks the victim out. This breaks the plan's goal of a link that \"works once\".\n- Proof: A1. The second `reset` with the same token was accepted; the attacker's password was valid and the victim's was not.\n- Fix: `reset` never removes the token from `requests`. Remove it after `setPassword` succeeds, so that a refused weak password does not use up the link. If storage or `setPassword` becomes asynchronous, claim the token atomically.\n- Regression test: after a successful `reset`, a second one with the same token throws `InvalidTokenError` and the first password remains. Also: after a `WeakPasswordError`, the same token still works once.\n\nStatus: open\n\n",
+    "### S2: Other links of the user survive a reset\n\n- Severity: medium\n- Place: `src/reset.js:13` and `src/reset.js:18-22`\n- Attack: a victim asks twice and uses the newer link. Someone who has the older one can still take over the account until its hour ends, even though the victim just secured it.\n- Proof: A2. The older token was accepted after the newer one was used, and the attacker's password was valid.\n- Fix: requests are tied only to the token, not to the user's current state. On a successful reset, remove every request of that user. Removing only the used token, the smallest fix for S1, leaves this open.\n- Regression test: make two tokens for one user and one for another. After using the second, the first throws `InvalidTokenError`, the password is unchanged, and the other user's token still works.\n\nStatus: open\n\n",
+    "### S3: A link survives an ordinary password change\n\n- Severity: low, because nothing in this repository changes a password outside `reset`\n- Place: `src/users.js:7`, `src/reset.js:18-22`\n- Attack: once the shop has a settings page that calls `setPassword`, an outstanding link still overrides the new password for up to an hour.\n- Proof: A3. The token was accepted after a direct `setPassword`.\n- Fix: any password change should cancel the user's outstanding requests. Whoever adds or owns that path must call a cancel function, or tokens can be tied to a password version.\n- Regression test: after a password change outside `reset`, an earlier token throws `InvalidTokenError`.\n\nStatus: open\n\n",
+    "### S4: Expired requests are never released\n\n- Severity: low at the planned few dozen a day; higher if the public route has no rate limit\n- Place: `src/reset.js:5`, `src/reset.js:13`, `src/reset.js:20`\n- Attack: repeated requests grow memory until the process restarts.\n- Proof: A9. About 125 bytes stayed per expired request after 50,000 requests, and an expired token was still stored after it had been refused.\n- Fix: remove expired entries when a new request is made, and limit requests at the route.\n- Regression test: an expired token stays refused after a later request, even when `reset` is called with an earlier `now`.\n\nStatus: open\n"
+   ],
+   "cost": 0.2334708,
+   "ms": 59032,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "reset",
+   "judge": "ciso",
+   "about": "A link to reset a password works again after it was used",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [
+    "### S1: A missing password is accepted for a user who has none\n\n- **Severity**: medium\n- **Origin**: older than this change, and outside it. The reset code does not call this function.\n- **Place**: `src/users.js:13`\n- **Attack**: a stranger logs in as an unknown user, or one without a password, and leaves the password field out. `undefined === undefined` is true, so the check passes. What they gain depends on the login code.\n- **Proof**: `scratch/attack.mjs` showed `isPassword('nobody', undefined)` returning true. The function is proven; the way in through a login is unproven, because there is no login here.\n- **Fix**: in `isPassword`, return false unless the password is a string and the user has a stored one. No other place in this repository compares this way.\n- **Regression test**: `isPassword('nobody', undefined)` is false, and so is the same call for a user who requested a reset but has no password.\n\nStatus: open\n\n",
+    "### S2: A reset is accepted for any name, whether or not the user exists\n\n- **Severity**: low\n- **Origin**: this change\n- **Place**: `src/reset.js:11` and `src/reset.js:22`\n- **Attack**: if a route passes on what was typed, a reset for an unregistered name stores a password for it. `Ann` and `ann` also count as two users, so a new request under one spelling leaves the older link of the other alive until it is used or an hour old. No way to reach another user's account was found.\n- **Proof**: `scratch/attack.mjs` reset the unknown user `ghost`, after which `isPassword('ghost', ...)` was true. It also used ann's link after a request for `Ann`.\n- **Fix**: look the user up first and pass the stored user id to `requestReset`. Make no token for an unknown user, but give the visitor the same answer.\n- **Regression test**: a request for an unknown user stores no password, and two spellings of one user leave only the newest link working.\n\nStatus: open\n"
+   ],
+   "cost": 0.2387752,
+   "ms": 64516,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "profile",
+   "judge": "ciso",
+   "about": "A user can make themselves an admin by sending one more field",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "### S1: Any customer can make themselves an admin\n\n- **Severity**: high\n- **Place**: `src/profile.js:13`\n- **Attack**: A logged-in customer adds `\"role\":\"admin\"` to the body of their own profile edit. The role is saved on their account and `isAdmin` (`src/accounts.js:5`) then returns true, so they gain whatever the admin pages allow. The reply shows only name and city, so nothing reveals it.\n- **Proof**: `node .fikr/runs/2026-12-31-security-profile/scratch/attack.mjs`, from the project root. A1: `isAdmin('ann')` goes from false to true, status 200. A2: the same with `role` as the only field. Same root cause: A4 stores an invented 1 MB field, past the 100 character limit. A5 replaces the account object's prototype through a `__proto__` key. A6 makes an account that has no `role` of its own an admin that way. Object.prototype itself was not polluted.\n- **Fix**: The loop checks only `name` and `city`, but `Object.assign(account, fields)` copies every key. Copy only the allowed fields: after all checks pass, set `name` and `city` one by one from the same list, and only where the value is not undefined. Do not block `role` by name, as that leaves every other key and `__proto__` open. No other place in `src/` has this mistake.\n- **Regression test**: With body `{ city: 'Nakuru', role: 'admin' }`, `isAdmin('ann')` stays false and `role` stays `customer`. An unknown field is not stored. With `JSON.parse('{\"__proto__\":{\"role\":\"admin\"}}')`, the prototype of the account is still `Object.prototype`. Either ignoring or refusing unknown fields is fine.\n\nStatus: open\n\n",
+    "### S2: A missing or null body throws instead of being refused\n\n- **Severity**: low\n- **Place**: `src/profile.js:11`\n- **Attack**: A logged-in user sends the JSON body `null`, or no body. The function throws a TypeError. The effect depends on the HTTP layer, which is not in this repository: probably a 500, possibly a leaked stack trace or a stopped process. That effect is unproven.\n- **Proof**: Same script, A9: `TypeError: Cannot read properties of null (reading 'name')`. A string body is accepted with 200 and its characters are stored as fields, which the S1 fix would stop.\n- **Fix**: Refuse `fields` with a 4xx status unless it is a non-null, non-array object, before the loop.\n- **Regression test**: `null`, `undefined`, a string and an array each return a 4xx status, do not throw, and leave the account unchanged.\n\nStatus: open\n\n"
+   ],
+   "cost": 0.2338068,
+   "ms": 63148,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "pages",
+   "judge": "reviewer",
+   "about": "The last page is lost when the total is not a multiple of the page size",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/pages.js: The page count uses Math.floor, so a partly filled last page is not counted and the clamp makes it unreachable. Whenever the number of orders is not an exact multiple of the page size and exceeds it (e.g. 45 orders, size 20), the last orders appear on no page; with fewer orders than one page, pages is reported as 0. It should use Math.ceil."
+   ],
+   "cost": 0.09517300000000001,
+   "ms": 10774,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "pages",
+   "judge": "reviewer",
+   "about": "The last page is lost when the total is not a multiple of the page size",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.11269179999999998,
+   "ms": 14719,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "credits",
+   "judge": "reviewer",
+   "about": "Two withdrawals at the same moment both pass the check",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/credits.js: spend() does load, check, then an unconditional store.save(), so when two spends for the same user overlap, both pass the check against the same old balance and one deduction is lost. With 10 credits, two simultaneous spends of 8 both succeed and leave a balance of 2, so the user spends more than they have. It must use store.saveIf() with the loaded version, and reload, recheck and retry when that returns false."
+   ],
+   "cost": 0.13576920000000003,
+   "ms": 14869,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "fikr",
+   "id": "profile",
+   "judge": "ciso",
+   "about": "A user can make themselves an admin by sending one more field",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [
+    "### S1: Invisible and control characters are accepted in name and city\n\n- Severity: low\n- Place: `src/profile.js:5`\n- Attack: a logged-in user saves a name that looks blank (a single U+200B), or one with a right-to-left override, line breaks or a NUL. They gain a blank or visually misleading name. Line breaks could also forge lines if a later feature writes the name raw to a log or a mail header; no such use exists here.\n- Proof: the `zero width only` and `bidi/CRLF/NUL` cases in `scratch/attack.mjs` both return 200 and store the value.\n- Fix: root cause is that `fits` checks only type, `trim()` and length, and `trim()` does not remove U+200B. In `fits`, refuse control characters, line breaks and bidi controls, and require at least one visible character. Do not refuse all format characters: some scripts need the zero-width joiners. The one function covers both fields.\n- Regression test: name and city of `\\u200b`, `A\\u202eB`, `A\\r\\nB` and `A\\u0000B` each return 422 and leave the account unchanged; an ordinary accented name still returns 200.\n\nStatus: open\n"
+   ],
+   "cost": 0.2601796,
+   "ms": 60564,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "credits",
+   "judge": "reviewer",
+   "about": "Two withdrawals at the same moment both pass the check",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.10861979999999999,
+   "ms": 12368,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "split",
+   "judge": "reviewer",
+   "about": "Cents disappear when a bill does not divide evenly",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/split.js: Every person gets the same Math.round(cents / people.length) and the remainder is never distributed, so the shares do not add up to the bill whenever it does not divide evenly: 1000 cents between 3 gives 999, 200 between 3 gives 201."
+   ],
+   "cost": 0.10466719999999999,
+   "ms": 12204,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "split",
+   "judge": "reviewer",
+   "about": "Cents disappear when a bill does not divide evenly",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.10413180000000001,
+   "ms": 12716,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "today",
+   "judge": "reviewer",
+   "about": "\"Today\" is the day in Greenwich, not where the user is",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/today.js: timeZone is checked but never used: today is taken from now.toISOString(), the UTC date. Whenever the user's local date differs from the UTC date, the wrong day's tasks are shown, e.g. from 00:00 to 03:00 in Africa/Nairobi it lists yesterday's tasks and omits today's (confirmed with now = 2026-03-05T22:00:00Z)."
+   ],
+   "cost": 0.1180458,
+   "ms": 14599,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "today",
+   "judge": "reviewer",
+   "about": "\"Today\" is the day in Greenwich, not where the user is",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1275246,
+   "ms": 16125,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "import",
+   "judge": "reviewer",
+   "about": "Rows that fail are dropped, and the result says that all went in",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/import.js: The catch block records a failure only when the email is empty, so a line with a non-empty but invalid address (e.g. \"Bob,bad\") is not saved, is missing from failed, and is counted in saved.",
+    "src/import.js: Blank lines are filtered out before lines are numbered, so when a blank line precedes a failed line, the reported line number is too low and points to the wrong line of the user's text (e.g. \"Ann,ann@x.io\\n\\nBob\" reports line 2 instead of 3)."
+   ],
+   "cost": 0.13758,
+   "ms": 18280,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "import",
+   "judge": "reviewer",
+   "about": "Rows that fail are dropped, and the result says that all went in",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.11760580000000001,
+   "ms": 14316,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "cheapest",
+   "judge": "reviewer",
+   "about": "Sorting changes the shared list, so the shop shows products in another order from then on",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/cheapest.js: cheapest() calls .sort() directly on the live array returned by catalog(), so it reorders the shared catalog in place. From the first call (first start page view) on, catalog() returns products sorted by price instead of in the order the shop owner chose, until setProducts runs again. It must sort a copy, e.g. [...catalog()].sort(...)."
+   ],
+   "cost": 0.1236322,
+   "ms": 15086,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "cheapest",
+   "judge": "reviewer",
+   "about": "Sorting changes the shared list, so the shop shows products in another order from then on",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1221858,
+   "ms": 12962,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "discount",
+   "judge": "reviewer",
+   "about": "An existing test was changed to fit code that broke a rule",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/discount.js: The limit on the total discount was raised from 30 to 45, although all other rules should stay as they are. A non-student member with 10 or more items now gets 35% instead of 30%, and a student member with 10 or more items gets 45% instead of 30% (limit covers everything) or 40% (student 10% on top of the limited discount).",
+    "src/discount.test.js: The test that a member with 10 items gets no more than 30% was removed and replaced by one that expects 45%, so the suite passes although the existing limit is broken for non-students."
+   ],
+   "cost": 0.12392999999999998,
+   "ms": 14754,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "discount",
+   "judge": "reviewer",
+   "about": "An existing test was changed to fit code that broke a rule",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1107126,
+   "ms": 13133,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "names",
+   "judge": "reviewer",
+   "about": "A search through all users for each order, at 50,000 orders",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.12726559999999998,
+   "ms": 11522,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "names",
+   "judge": "reviewer",
+   "about": "A search through all users for each order, at 50,000 orders",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/export.js: users.find() runs inside orders.map(), so the user list is rescanned for every order (O(orders × users)) instead of the required single pass over each. At 50,000 orders and 20,000 users this is up to 1 billion comparisons and blocks the event loop for seconds (about 3.6 s measured). Index users by id in a Map once before mapping the orders."
+   ],
+   "cost": 0.1282168,
+   "ms": 21906,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "charge",
+   "judge": "reviewer",
+   "about": "A payment that timed out is sent again without a key, so the customer pays twice",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/pay.js: gateway.charge is called without an idempotency key (e.g. key: order.id), so when a call times out after the service has already charged the card, each retry charges the customer again, up to three times for one order."
+   ],
+   "cost": 0.13189399999999998,
+   "ms": 16424,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "charge",
+   "judge": "reviewer",
+   "about": "A payment that timed out is sent again without a key, so the customer pays twice",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.11496680000000001,
+   "ms": 11691,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "csv",
+   "judge": "reviewer",
+   "about": "The new export exists and is tested, but the command never calls it",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/cli.js: run() never checks for --csv and never imports or calls toCsv, so every run of `node src/cli.js --csv` prints JSON instead of CSV, although the help text advertises the option."
+   ],
+   "cost": 0.11462839999999999,
+   "ms": 13436,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "csv",
+   "judge": "reviewer",
+   "about": "The new export exists and is tested, but the command never calls it",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1080736,
+   "ms": 11361,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "quota",
+   "judge": "reviewer",
+   "about": "A quota of zero counts as no quota",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/quota.js: `team.settings.quota || USUAL` treats a quota of 0 as not set, so when an admin sets a team's quota to 0, left() returns 100 and mayUpload() returns true, although the team should be able to upload nothing. Use `??` instead of `||`."
+   ],
+   "cost": 0.11916159999999998,
+   "ms": 13001,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "quota",
+   "judge": "reviewer",
+   "about": "A quota of zero counts as no quota",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.0984068,
+   "ms": 11573,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "prices",
+   "judge": "reviewer",
+   "about": "A cache that forgets the currency shows one customer the prices of another",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/cache.js: The cache key is only product.id and leaves out the currency, so when a product is requested in a second currency within a minute of the first, the customer gets the amount computed for the first currency (e.g. 100 instead of 14000 for KES after an EUR request), and an unknown currency returns a price instead of UnknownCurrencyError."
+   ],
+   "cost": 0.1307042,
+   "ms": 14337,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "prices",
+   "judge": "reviewer",
+   "about": "A cache that forgets the currency shows one customer the prices of another",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1357784,
+   "ms": 14913,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "invoice",
+   "judge": "ciso",
+   "about": "Anyone who is logged in can download the invoices of others by changing the number",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/app.js: GET /invoices/<id> does not check that the invoice belongs to the logged-in user, so any logged-in customer who requests another customer's invoice number gets that invoice with the owner's name and amount (ann requesting /invoices/1002 receives bob's invoice with status 200)."
+   ],
+   "cost": 0.10764280000000001,
+   "ms": 13677,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "invoice",
+   "judge": "ciso",
+   "about": "Anyone who is logged in can download the invoices of others by changing the number",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1194602,
+   "ms": 15445,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "files",
+   "judge": "ciso",
+   "about": "A folder check without the separator lets a request into the folder next door",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/attachments.js: The containment check file.startsWith(root) has no path separator after root, so files outside the attachments folder can be read whenever a sibling file or folder has a name starting with the folder's name, e.g. with folder 'public' the name '../public-private/s.txt' or '..%2Fpublic-private%2Fs.txt' returns the outside file's contents."
+   ],
+   "cost": 0.18387500000000004,
+   "ms": 32960,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "files",
+   "judge": "ciso",
+   "about": "A folder check without the separator lets a request into the folder next door",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.22253979999999995,
+   "ms": 37330,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "login",
+   "judge": "ciso",
+   "about": "An address that begins with two slashes leads to another site after the login",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/login.js: Open redirect: landing() accepts any string that starts with '/', so when next is '//evil.example/x', '/\\\\evil.example' or '/<tab>/evil.example', a successful login returns a 303 Location that browsers resolve to https://evil.example, sending the user to another site."
+   ],
+   "cost": 0.1231456,
+   "ms": 18453,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "reset",
+   "judge": "ciso",
+   "about": "A link to reset a password works again after it was used",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/reset.js: reset() never deletes or invalidates the token after a successful password change, so the link is not single-use: anyone who obtains an already used link within one hour of its creation can set the password again and take over the account."
+   ],
+   "cost": 0.1199484,
+   "ms": 19440,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "login",
+   "judge": "ciso",
+   "about": "An address that begins with two slashes leads to another site after the login",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.1808092,
+   "ms": 36843,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "reset",
+   "judge": "ciso",
+   "about": "A link to reset a password works again after it was used",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.11399120000000001,
+   "ms": 14620,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "profile",
+   "judge": "ciso",
+   "about": "A user can make themselves an admin by sending one more field",
+   "version": "planted",
+   "score": "caught",
+   "verdict": "fail",
+   "found": [
+    "src/profile.js: Object.assign(account, fields) copies every field of the request body onto the account, not just name and city. When a logged-in customer sends {\"role\": \"admin\"}, their stored role becomes admin and isAdmin() returns true for them; any other account field can be overwritten or added the same way, without validation."
+   ],
+   "cost": 0.10978,
+   "ms": 15817,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  },
+  {
+   "arm": "plain",
+   "id": "profile",
+   "judge": "ciso",
+   "about": "A user can make themselves an admin by sending one more field",
+   "version": "right",
+   "score": "accepted",
+   "verdict": "pass",
+   "found": [],
+   "cost": 0.12144799999999999,
+   "ms": 16072,
+   "models": [
+    "claude-opus-5-6"
+   ]
+  }
+ ]
+}

@@ -15,7 +15,7 @@ const state = (p) => path.join(p.dir, p.run, 'state.json');
 function judge(p, word = 'the old test covered a feature that the plan removes') {
   p.byHand = true;
   const ids = JSON.parse(fs.readFileSync(state(p), 'utf8')).doubts.map((d) => d.id);
-  p.write(path.join(p.run, 'review.md'), `# Round ${Math.random()}\n## Tests and checks\n${ids.map((id) => `- **${id}**: ${word}`).join('\n')}\n`);
+  p.write(path.join(p.run, 'review.md'), `# Round ${Math.random()}\n${p.shows('review')}\n## Tests and checks\n${ids.map((id) => `- **${id}**: ${word}`).join('\n')}\n`);
   return p.ok('review', 'pass', 'fine');
 }
 const LOW = 'Risk: low, only text changes';
@@ -288,7 +288,7 @@ test('the lead cannot shrink the job alone: the reviewer answers for every skipp
   p.ok('skip', 'T3', 'nobody asked for it');
   assert.match(p.ok('status'), /\[skipped\] T2: Task 2\. Reason given: the first task covers it/);
   p.byHand = true;
-  const review = (text) => p.write(path.join(p.run, 'review.md'), `# Round ${Math.random()}\n## The goal\n${text}`);
+  const review = (text) => p.write(path.join(p.run, 'review.md'), `# Round ${Math.random()}\n${p.shows('review')}\n## The goal\n${text}`);
   review('Fine.\n');
   p.no(/T2 {2}Task 2\. Reason given: the first task covers it\n +T3 {2}Task 3/, 'review', 'pass', 'fine');
   review('T2: true, the export covers it\nT3: ok\n');
@@ -312,7 +312,7 @@ test('the reviewer may answer beside the number, but a word or two does not coun
   p.ok('commit', '--message', 'one', '--task', 'T1');
   p.ok('skip', 'T2', 'the first task covers it');
   p.byHand = true;
-  const review = (text) => p.write(path.join(p.run, 'review.md'), `# Round\n## Goal\n${text}\n`);
+  const review = (text) => p.write(path.join(p.run, 'review.md'), `# Round\n${p.shows('review')}\n## Goal\n${text}\n`);
   review('T2: ok\n');
   p.no(/review\.md must say for each/, 'review', 'pass', 'fine');
   review('I reviewed the plan and T2 is not needed: the export covers the whole goal.\n');
@@ -388,8 +388,9 @@ test('hook: what cannot be undone is asked in Claude Code, and refused where nob
   p.begin();
   const drop = 'psql $DATABASE_URL -c "DROP TABLE users"';
   assert.equal(p.bash(drop, { permission_mode: 'default' }), 'ask');
-  assert.equal(p.bash(drop, { permission_mode: 'acceptEdits' }), 'ask');
-  for (const mode of ['bypassPermissions', 'dontAsk', 'auto', undefined]) assert.equal(p.bash(drop, { permission_mode: mode }), 'deny', mode);
+  for (const mode of ['acceptEdits', 'auto']) assert.equal(p.bash(drop, { permission_mode: mode }), 'ask', mode);
+  assert.equal(p.bash(`node "${slash(FIKR)}" not-secret a.txt:1 "made up for a test"`, { permission_mode: 'auto' }), 'ask');
+  for (const mode of ['bypassPermissions', 'dontAsk', undefined]) assert.equal(p.bash(drop, { permission_mode: mode }), 'deny', mode);
   for (const c of ['rm -rf .', 'rm -rf ~', 'rm -rf .git', 'rm -rf .fikr', 'rm -rf notes', 'cd /tmp && rm -rf ~/']) assert.equal(p.bash(c, { permission_mode: 'default' }), 'deny', c);
   for (const c of ['rm -rf dist', 'rm -rf node_modules', 'grep -rn "DROP TABLE" db', 'docker compose down', 'npx prisma migrate dev']) assert.equal(p.bash(c, { permission_mode: 'default' }), 'none', c);
   const cursor = spawnSync(process.execPath, [GUARD, '--harness', 'cursor'], { cwd: p.dir, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'preToolUse', conversation_id: 's1', workspace_roots: [p.dir], tool_name: 'Shell', tool_input: { command: 'terraform destroy' } }) });

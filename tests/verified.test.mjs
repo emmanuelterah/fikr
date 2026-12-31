@@ -1,23 +1,17 @@
 // Verified mode against real Lean and Python. Skipped where they are not installed.
-import test, { after } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { project as shared, temp as folder } from './project.mjs';
 import { leanCode, mistakes, python, readAnswers, scan, violations } from '../scripts/oracle.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const FIKR = path.join(here, '..', 'scripts', 'fikr.mjs');
-const GUARD = path.join(here, '..', 'scripts', 'guard.mjs');
 const TEMPLATE = path.join(here, '..', 'reference', 'oracle');
 const skip = spawnSync('lake', ['--version']).status !== 0 || !python() ? 'needs Lean, pytest and hypothesis' : false;
-const made = [];
-after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 }); });
-const temp = () => { made.push(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fikr test ')))); return made.at(-1); };
-process.env.FIKR_KEY_DIR = temp();
-
+const temp = () => folder('fikr test ');
 const GOOD = fs.readFileSync(path.join(here, 'wallet.py.txt'), 'utf8');
 const PLAN = (covers = 'src/wallet.py') => `# X
 ## Goal
@@ -40,32 +34,11 @@ Done when: the comparison passes
 Lint: none, test project
 `;
 
+/** A project without checks of its own. Here `edit` says whether the hook refuses. */
 function project() {
-  const dir = temp();
-  const env = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@e.x', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@e.x' };
-  const p = {
-    dir,
-    write(f, t) { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), t); },
-    read: (f) => fs.readFileSync(path.join(dir, f), 'utf8'),
-    git(...a) { const r = spawnSync('git', a, { cwd: dir, encoding: 'utf8', env }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); },
-    /** What the reviewer or the CISO writes before a verdict. No two are alike, as with real ones. */
-    report(key, word, _, text = word === 'fail' ? `### ${key === 'review' ? 'B' : 'S'}1: Something breaks\nStatus: open\n` : 'Nothing found.\n') {
-      p.rounds = (p.rounds || 0) + 1;
-      p.write(path.join(p.run, `${key}.md`), `# Round ${p.rounds}\n${text}`);
-    },
-    fikr(...a) { if (['review', 'security'].includes(a[0]) && !p.byHand) p.report(...a); const r = spawnSync(process.execPath, [FIKR, ...a], { cwd: dir, encoding: 'utf8', env }); assert.equal(r.stderr, ''); return { code: r.status, out: r.stdout }; },
-    ok(...a) { const r = p.fikr(...a); assert.equal(r.code, 0, r.out); assert.doesNotMatch(r.out, /^REFUSED/m); return r.out; },
-    no(re, ...a) { const r = p.fikr(...a); assert.match(r.out, /^REFUSED/m); assert.match(r.out, re); },
-    edit(f) {
-      const r = spawnSync(process.execPath, [GUARD], { cwd: dir, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', cwd: dir, tool_name: 'Edit', tool_input: { file_path: path.join(dir, f) } }) });
-      return r.stdout.includes('"deny"');
-    },
-    get run() { return path.join('.fikr', 'runs', p.read('.fikr/active').trim()); },
-  };
-  p.git('init', '-q', '-b', 'main');
-  p.write('README.md', 'x');
-  p.git('add', '-A');
-  p.git('commit', '-qm', 'init');
+  const p = shared({ pkg: false });
+  const { edit } = p;
+  p.edit = (f) => edit(f) === 'deny';
   return p;
 }
 
