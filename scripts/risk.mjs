@@ -1,6 +1,7 @@
 // Decides from the finished diff whether a change needs the CISO, whatever the plan said. When in doubt, it says yes:
 // a file counts as safe only when its kind is known to be, and source code only when no changed line touches anything below.
 // Add patterns that matter in your projects here.
+import { PLAIN, hidden, isReadable, uncovered, unpadded } from './diff.mjs';
 import { read } from './lexer.mjs';
 import { langOf } from './standards.mjs';
 
@@ -74,8 +75,11 @@ const pieces = (line) => {
   return longest <= 4000 ? [line] : Array.from({ length: Math.ceil(longest / 4000) }, (_, i) => ({ ...line, text: line.text.slice(i * 4000, (i + 1) * 4000), code: line.code?.slice(i * 4000, (i + 1) * 4000) }));
 };
 
-/** `files` are paths in the diff; `lines` are {file, text, code} for every added or removed line. Returns reasons, empty if none. */
-export function exposure(files, lines) {
+/**
+ * `files` are paths in the diff; `lines` are {file, text, code} for every added or removed line, and `dark` the files that
+ * cannot be read. Returns reasons, empty if none.
+ */
+export function exposure(files, lines, dark = []) {
   const found = new Map();
   const add = (what, file) => { if (!found.has(what)) found.set(what, file); };
   const [dependencies, prompts] = PATHS;
@@ -88,6 +92,8 @@ export function exposure(files, lines) {
     if (prompts[1].test(file)) { add(prompts[0], file); continue; }
     if (HARMLESS.some((re) => re.test(file)) && !/(^|\/)CMakeLists\.txt$/.test(file)) { safe.add(file); continue; }
     const markup = MARKUP.test(file);
+    // No line of it is known, which must not look like a change of no importance.
+    if (dark.includes(file) && isReadable(file)) { add('code or settings that cannot be read as text', file); continue; }
     // Only comments, blank lines or indentation changed.
     if ((langOf(file) || markup) && !changed.has(file)) { safe.add(file); continue; }
     let known = Boolean(langOf(file)) || markup;
@@ -116,14 +122,15 @@ function samples(rows) {
   return rows.map((l) => { if (/^\s*(```|~~~)/.test(l)) { fence = !fence; return ''; } return fence ? '' : l.replace(/`[^`]*`/g, ''); });
 }
 
-/** Reads what changed between two commits: the files, and each added or removed line with and without its text contents. */
+/** Reads what changed between two commits: the files, those that cannot be read, and each added or removed line with and without its text contents. */
 export function readChange(git, from, to) {
-  const diff = ['-c', 'core.quotePath=false', 'diff', '--no-renames', '--no-ext-diff', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'];
+  const diff = ['-c', 'core.quotePath=false', 'diff', ...PLAIN, '--src-prefix=a/', '--dst-prefix=b/'];
   const files = git([...diff, '--name-only', '-z', from, to]).split('\0').filter(Boolean);
+  const { text: covered, dark } = hidden(git, [from, to]);
   const lines = [];
   // The whole file comes along, because only then is it clear what is a comment or a text.
   const parts = [['-w', from, to, '--', '.', ...INDENTED.map((p) => `:(exclude)${p}`)], [from, to, '--', ...INDENTED]]
-    .flatMap((rest) => git([...diff, '-U1000000', ...rest]).split(/^(?=diff --git )/m));
+    .map((rest) => unpadded(git([...diff, '-U1000000', ...rest]))).concat(uncovered(git, covered, ['-U1000000', from, to])).flatMap((text) => text.split(/^(?=diff --git )/m));
   for (const part of parts) {
     const start = part.search(/^@@/m);
     const file = part.slice(0, Math.max(start, 0)).match(/^(?:\+\+\+ "?b|--- "?a)\/(?!dev\/null)(.*?)"?\t?$/m)?.[1];
@@ -141,5 +148,5 @@ export function readChange(git, from, to) {
       mine.forEach((l, i) => { if (l[0] === side && whole[i].trim()) lines.push({ file, text: page(spoken[i] ?? ''), code: page(code[i] ?? '') }); });
     }
   }
-  return { files, lines };
+  return { files, lines, dark };
 }

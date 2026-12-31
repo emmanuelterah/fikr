@@ -15,7 +15,8 @@ export const INSTALL = path.join(scripts, '..', 'install.mjs');
 const made = [];
 export const temp = (name) => { made.push(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name)))); return made.at(-1); };
 after(() => { for (const dir of made) { forgetCopy(dir); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } });
-for (const name of Object.keys(process.env)) if (/^CLAUDE|^FIKR_INSIDE$/.test(name)) delete process.env[name]; // these tests may run inside Claude Code
+// These tests may run inside Claude Code, and in a terminal, where Node asks everything it starts for colours.
+for (const name of Object.keys(process.env)) if (/^CLAUDE|^(FIKR_INSIDE|FORCE_COLOR)$/.test(name)) delete process.env[name];
 process.env.FIKR_KEY_DIR = temp('fikr key '); // the tests never touch the key of the person who runs them
 const { forgetCopy } = await import('../scripts/copy.mjs');
 const { sealed } = await import('../scripts/lib.mjs'); // after that line, since it looks for the key when it loads
@@ -47,11 +48,19 @@ export function project({ git = true, commit = true, pkg = true, home } = {}) {
     },
     /** The user types a message. */
     type: (prompt, extra) => p.hook({ hook_event_name: 'UserPromptSubmit', prompt, ...extra }),
+    /** The lead starts a reviewer or a CISO, as Claude Code tells the hook of it. Returns what comes along with everything that agent does. */
+    judge(role, input = {}) {
+      p.judges = (p.judges || 0) + 1;
+      const who = { agent_type: `fikr:${role}`, agent_id: `a${p.judges}` };
+      p.hook({ tool_name: 'Agent', tool_use_id: `call-${p.judges}`, tool_input: { subagent_type: who.agent_type, description: 'x', prompt: `Run folder: ${path.join(dir, p.run)}`, ...input } });
+      p.hook({ hook_event_name: 'SubagentStart', ...who });
+      return who;
+    },
     /** What happens before a command runs: the user typed it, or the agent whose job it is runs it. */
     ask(verb, word) {
       if (!fs.existsSync(path.join(dir, '.fikr', 'active'))) return;
       if (['approve', 'stop', 'resume', 'keep'].includes(verb)) p.type(`/fikr:${verb}`);
-      else if (['review', 'security'].includes(verb)) p.bash(`node "${slash(at(FIKR))}" ${verb} ${word} "x"`, { agent_type: verb === 'review' ? 'fikr:reviewer' : 'fikr:ciso' });
+      else if (['review', 'security'].includes(verb)) p.bash(`node "${slash(at(FIKR))}" ${verb} ${word} "x"`, p.judge(verb === 'review' ? 'reviewer' : 'ciso'));
     },
     fikr(...a) { if (!p.unasked) p.ask(a[0], a[1]); if (['review', 'security'].includes(a[0]) && !p.byHand) p.report(...a); const r = spawnSync(process.execPath, [at(FIKR), ...a], { cwd: dir, encoding: 'utf8', env }); assert.equal(r.stderr, ''); return { code: r.status, out: r.stdout }; },
     ok(...a) { const r = p.fikr(...a); assert.equal(r.code, 0, r.out); assert.doesNotMatch(r.out, /^REFUSED/m); return r.out; },

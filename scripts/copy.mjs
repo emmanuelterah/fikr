@@ -73,6 +73,8 @@ function mirror(root, copy, rel, own = false, each = null) {
   walk(path.join(root, rel), path.join(copy, rel));
 }
 
+/** The time ran out while packages were being copied. What is copied by then stays, so the next try goes on from there. */
+export class TooSlow extends Error {}
 const look = (p) => fs.lstatSync(p, { throwIfNoEntry: false });
 /** Whether two files are the same as far as their size, date and rights tell. */
 const alike = (a, b) => a.size === b.size && Math.abs(a.mtimeMs - b.mtimeMs) < 2 && (WINDOWS || a.mode === b.mode);
@@ -80,13 +82,14 @@ const alike = (a, b) => a.size === b.size && Math.abs(a.mtimeMs - b.mtimeMs) < 2
  * Makes a folder of the copy equal to the one in the project, with files of its own. Only what differs is copied, so what a
  * check changed is put right, and the second time is quick.
  */
-function sync(root, copy, rel) {
+function sync(root, copy, rel, until) {
   const drop = (p, s) => (s.isDirectory() ? remove(p) : fs.unlinkSync(p));
   const walk = (src, dst) => {
     const there = look(dst);
     if (there && !there.isDirectory()) fs.unlinkSync(dst);
     fs.mkdirSync(dst, { recursive: true });
     const names = new Set();
+    if (Date.now() > until) throw new TooSlow('the installed packages were not copied in time');
     for (const e of fs.readdirSync(src, { withFileTypes: true })) {
       const from = path.join(src, e.name);
       const to = path.join(dst, e.name);
@@ -120,6 +123,21 @@ const free = (dir) => { try { const s = fs.statfsSync(dir); return s.bavail * s.
 
 /** Where the packages of the copy stay between two checks of a run. */
 const KEPT = 'packages';
+/** Which packages lie where in the copy. It is written before they are, so that a command that was killed leaves them findable. */
+const PLACED = 'placed';
+/** Puts the packages of a copy aside for the next check. What a check removed or something holds open is copied again. */
+function putAside(base) {
+  let rows = [];
+  try { rows = fs.readFileSync(path.join(base, PLACED), 'utf8').split('\n').filter(Boolean); } catch { /* none were placed */ }
+  // Only the last row can be cut short, and what it names is copied again.
+  rows = rows.flatMap((row) => { try { return [JSON.parse(row)]; } catch { return []; } });
+  for (const [name, at] of rows) {
+    const kept = path.join(base, KEPT, name);
+    if (fs.existsSync(kept)) continue;
+    try { fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.renameSync(path.join(base, at), kept); } catch { /* standards-ok: it is copied again */ }
+  }
+  fs.rmSync(path.join(base, PLACED), { force: true });
+}
 /** Empties a folder of the copy, except for the packages in it. */
 const empty = (base) => fs.readdirSync(base).every((name) => {
   if (name === KEPT) return true;
@@ -129,7 +147,7 @@ const empty = (base) => fs.readdirSync(base).every((name) => {
   return true;
 });
 /** The folder for the copy: the same place every time keeps the caches of tools that go by path useful. */
-function place(root) {
+export function place(root) {
   const cache = process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
   const drive = fs.statSync(root).dev;
   const near = [os.tmpdir(), cache].find((d) => { try { fs.mkdirSync(d, { recursive: true }); return fs.statSync(d).dev === drive; } catch { return false; } }) || os.tmpdir();
@@ -143,11 +161,15 @@ function busy(base) {
 }
 /** Packages of a run that nobody ended are of no use after this long. */
 const OLD_MS = 14 * 24 * 60 * 60 * 1000;
+/** Longer than the time between making such a folder and writing down whose it is. */
+const ONCE_MS = 60 * 1000;
 /** Deletes what runs left behind that were never finished or stopped. */
 function dropOld(near) {
   for (const name of fs.readdirSync(near)) {
     const base = path.join(near, name);
-    if (/^fikr-[0-9a-f]{10}(-\d+)?$/.test(name) && Date.now() - (look(base)?.mtimeMs ?? Infinity) > OLD_MS && !busy(base)) remove(base);
+    // One with a second number was for a single check, so nobody comes back for it.
+    const [, once] = name.match(/^fikr-[0-9a-f]{10}(-\d+)?$/) || [null, null];
+    if (once !== null && Date.now() - (look(base)?.mtimeMs ?? Infinity) > (once ? ONCE_MS : OLD_MS) && !busy(base)) remove(base);
   }
 }
 /** Claims an empty folder for the copy, on the same drive as the project when there is one, since hard links need that. */
@@ -156,7 +178,7 @@ function claim(root) {
   dropOld(path.dirname(usual));
   for (const base of [usual, `${usual}-${process.pid}`]) {
     if (busy(base)) continue;
-    if (fs.existsSync(base) && !empty(base)) continue;
+    if (fs.existsSync(base)) { putAside(base); if (!empty(base)) continue; }
     fs.mkdirSync(base, { recursive: true });
     fs.writeFileSync(path.join(base, 'pid'), String(process.pid));
     return base;
@@ -241,21 +263,18 @@ function repository(root, dir, git) {
 
 /**
  * Makes the copy. `tree` is the git tree to hold, `since` the commit the run started from, and `uses` the ignored files
- * that the user lets the checks see. Returns its folder, the variables to run with, what was left out, and `close`.
+ * that the user lets the checks see. Throws TooSlow when it is not done at the moment `until`. Returns its folder, the variables
+ * to run with, what was left out, how many folders of packages were `copied`, and `close`.
  */
-export function cleanCopy(root, git, { tree, since, uses = [] }) {
+export function cleanCopy(root, git, { tree, since, uses = [], until = Infinity }) {
   const base = claim(root);
   const dir = path.join(base, path.basename(root));
   const kept = path.join(base, KEPT);
-  const owned = [];
   const watched = new Map();
   /** Puts the packages aside for the next check, and deletes the rest. */
   const close = () => {
     const stays = base === place(root);
-    for (const [name, rel] of owned) {
-      if (!stays) break;
-      try { fs.mkdirSync(kept, { recursive: true }); fs.renameSync(path.join(dir, rel), path.join(kept, name)); } catch { /* a check removed it, or something holds it open: it is copied again */ }
-    }
+    if (stays) putAside(base);
     if (stays && fs.existsSync(kept)) empty(base); else remove(base);
   };
   /** Files of the project that a check changed through a link. Only packages too large to copy are linked. */
@@ -277,6 +296,7 @@ export function cleanCopy(root, git, { tree, since, uses = [] }) {
     }
     const missing = [];
     const packages = [];
+    let copied = 0;
     for (const entry of list(git(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']))) {
       const rel = entry.replace(/\/$/, '');
       if (entry.endsWith('/') && installed(path.join(root, rel))) {
@@ -284,8 +304,13 @@ export function cleanCopy(root, git, { tree, since, uses = [] }) {
         if (BUILT.has(path.basename(rel))) { mirror(root, dir, rel); continue; }
         const name = crypto.createHash('sha256').update(rel).digest('hex').slice(0, 12);
         const old = path.join(kept, name);
-        if (fs.existsSync(old)) try { fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.renameSync(old, path.join(dir, rel)); } catch { remove(old); }
-        if (fs.existsSync(path.join(dir, rel)) || affordable(path.join(root, rel), Math.min(MOST_BYTES, free(base) / 2))) { sync(root, dir, rel); owned.push([name, rel]); }
+        const note = () => fs.appendFileSync(path.join(base, PLACED), `${JSON.stringify([name, path.join(path.basename(root), rel)])}\n`);
+        if (fs.existsSync(old)) try { note(); fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true }); fs.renameSync(old, path.join(dir, rel)); } catch { remove(old); }
+        if (fs.existsSync(path.join(dir, rel)) || affordable(path.join(root, rel), Math.min(MOST_BYTES, free(base) / 2))) {
+          note();
+          sync(root, dir, rel, until);
+          copied++;
+        }
         else mirror(root, dir, rel, false, (f) => watched.set(f, look(f)));
       }
       else if (!NOISE.test(entry) && !uses.some((u) => u === rel || rel.startsWith(`${u}/`))) missing.push(entry);
@@ -304,7 +329,7 @@ export function cleanCopy(root, git, { tree, since, uses = [] }) {
       if (isFolder(from)) mirror(root, dir, u, true);
       else { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(from, to); }
     }
-    return { dir, env: pythonEnv(root, dir, tracked, packages), empty: path.join(base, 'nowhere'), missing, harmed, close };
+    return { dir, env: pythonEnv(root, dir, tracked, packages), empty: path.join(base, 'nowhere'), missing, copied, harmed, close };
   } catch (e) {
     close();
     throw e;

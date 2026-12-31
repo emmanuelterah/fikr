@@ -17,10 +17,14 @@ export function sealed(state) {
   const body = JSON.parse(JSON.stringify({ ...state, seal: undefined }));
   return `${JSON.stringify({ ...body, seal: seal(JSON.stringify(body)) }, null, 2)}\n`;
 }
-/** What is wrong with a state's seal: 'changed', 'unsealed', or null. Without a key there is nothing to compare. */
+/**
+ * What is wrong with a state's seal: 'changed', 'unsealed', 'keyless', or null. Where no key can be made there is no seal to compare.
+ * A sealed state had a key once, so when none is found now, somebody looks in the wrong place, and nothing is trusted.
+ */
 export function doubt({ seal: mark, ...body }) {
   const right = seal(JSON.stringify(body));
-  return !right || mark === right ? null : mark ? 'changed' : 'unsealed';
+  if (!right) return mark ? 'keyless' : null;
+  return mark === right ? null : mark ? 'changed' : 'unsealed';
 }
 
 /**
@@ -52,6 +56,7 @@ export function findActive(from) {
 export const BROKEN = {
   changed: 'state.json was changed by something other than Fikr, so nothing in it can be trusted: not the approval, not the checks, not the verdicts. Stop, and tell the user exactly that. They can type /fikr:resume, which has the plan approved and everything proven again, or /fikr:stop.',
   unsealed: `state.json does not carry the mark of Fikr. Either the run is from before Fikr marked its records, or something removed the mark. Stop, and tell the user exactly that. They can type /fikr:resume, which has the plan approved and everything proven again, or /fikr:stop. If it happens again and again, this tool keeps Fikr from reading ${KEY}, and FIKR_KEY_DIR can name another folder outside the project.`,
+  keyless: `the key that marks the records of Fikr is not at ${KEY}, so nothing in state.json can be trusted: not the approval, not the checks, not the verdicts. Stop, and tell the user exactly that. If FIKR_KEY_DIR was set for one command only, run it without. If a tool keeps Fikr from reading the home folder, they set FIKR_KEY_DIR for good to a folder outside the project.`,
   unreadable: 'the state of this run cannot be read, so Fikr does not know what was approved or checked. Stop, and tell the user. They can restore state.json, or type /fikr:stop and start again.',
 };
 

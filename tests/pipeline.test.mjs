@@ -165,7 +165,7 @@ test('hook: shell commands', () => {
     assert.equal(p.bash(c), 'none', c);
   }
   for (const c of [`${me} check`, `${me} commit --message "feat: stop git push (safely), it's 100%" --task T1`, `${me} status`, `${me} set-check test "cd a && npm test"`, `${me} set-check build "npm run build" --in-folder`, `${me} use .env`, `${me} leave .env`]) assert.equal(p.bash(c), 'allow', c);
-  assert.equal(p.bash(`${me} review pass "ok"`, { agent_type: 'fikr:reviewer' }), 'allow');
+  assert.equal(p.bash(`${me} review pass "ok"`, p.judge('reviewer')), 'allow');
   assert.equal(p.bash('git push', { session_id: 'other' }), 'deny');
 });
 
@@ -231,8 +231,8 @@ test('hook: a new session hears about an unfinished run', () => {
 
 test('hook: the CISO attacks local copies only and never edits the project', () => {
   const p = project();
-  const ciso = { agent_type: 'fikr:ciso' };
   p.begin();
+  const ciso = p.judge('ciso');
   assert.equal(p.edit('a.txt', ciso), 'deny');
   assert.equal(p.edit(`${p.run}/security.md`, ciso), 'none');
   assert.equal(p.edit(`${p.run}/scratch/attack.mjs`, ciso), 'none');
@@ -592,7 +592,7 @@ test('hook: quotes around a command name do not hide it', () => {
       assert.equal(p.bash(`${me} ${q}${verb}${q} ${rest}`), 'deny', `${q}${verb}`);
     }
   }
-  assert.equal(p.bash(`${me} "review" pass "ok"`, { agent_type: 'fikr:reviewer' }), 'none');
+  assert.equal(p.bash(`${me} "review" pass "ok"`, p.judge('reviewer')), 'none');
 });
 
 const clones = (p) => { const to = path.join(temp('fikr clone '), 'c'); p.git('clone', '-q', '-b', p.git('branch', '--show-current'), p.dir, to); return (f) => spawnSync(process.execPath, [f], { cwd: to }).status; };

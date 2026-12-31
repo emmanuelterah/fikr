@@ -88,7 +88,7 @@ test('only the right agent records a verdict, in whatever way the command is spe
     assert.match(agent(p, command), /denied by the hook|REFUSED: only the fikr:reviewer agent/, command);
     assert.equal(state(p).review, null, command);
   }
-  const reviewer = { agent_type: 'fikr:reviewer' };
+  const reviewer = p.judge('reviewer');
   p.bash(`${me} review fail "bad"`, reviewer);
   assert.match(agent(p, `F="${slash(FIKR)}"; node "$F" review pass "fine"`), /REFUSED: only the fikr:reviewer/); // a fail that was allowed is no pass
   assert.match(agent(p, `${me} review pass "held up"`, reviewer), /Recorded review: pass/);
@@ -181,9 +181,10 @@ test('hook: a judge that ends without a verdict is sent back, once', () => {
   const p = project();
   p.begin();
   p.write('a.txt', '1');
+  const known = { 'fikr:reviewer': p.judge('reviewer'), 'fikr:ciso': p.judge('ciso') };
   /** What the hook says when an agent wants to end. */
   const ends = (agent, more) => {
-    const r = spawnSync(process.execPath, [GUARD], { cwd: p.dir, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'SubagentStop', session_id: 's1', cwd: p.dir, agent_type: agent, stop_hook_active: false, ...more }) });
+    const r = spawnSync(process.execPath, [GUARD], { cwd: p.dir, encoding: 'utf8', input: JSON.stringify({ hook_event_name: 'SubagentStop', session_id: 's1', cwd: p.dir, agent_type: agent, stop_hook_active: false, ...known[agent], ...more }) });
     assert.equal(r.stderr, '');
     return r.stdout ? JSON.parse(r.stdout) : null;
   };
@@ -196,6 +197,7 @@ test('hook: a judge that ends without a verdict is sent back, once', () => {
   assert.equal(ends('fikr:ciso', { stop_hook_active: true }), null); // it was sent back already
   assert.equal(ends('fikr:builder'), null);
   assert.equal(ends(undefined), null);
+  assert.equal(ends('fikr:ciso', { agent_id: 'unknown' }), null); // its verdict would not count
   p.ok('security', 'fail', 'a hole');
   assert.equal(ends('fikr:ciso'), null);
   assert.equal(ends('fikr:reviewer').decision, 'block');
