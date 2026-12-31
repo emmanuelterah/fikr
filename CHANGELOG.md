@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.9.0
+
+### New
+- A query inside a loop (N+1) stops the commit. When a change reads from a database, the review must name the test that counts the queries with few records and with many.
+- Every plan has a line "At once:" that says what two requests at the same moment could break, and what stops it. When something is shared, the review must name the test that does it twice at once.
+- "Written for people" in the standards: the simplest design that meets the plan. The reviewer refuses code when he can show a simpler version that does the same, and a script points out very long functions and deep nesting.
+- One kind of comment is allowed inside code: a single line that says why something odd is there, as in `// Why: <the reason>`.
+
+### Changed
+- A plan that was not submitted yet needs the line "At once:". Runs that were open before the update: type `/fikr:resume` once.
+
 ## 0.8.1
 
 An audit got past several gates of 0.8.0. Each is closed for its whole family, with tests in `tests/families.test.mjs`.

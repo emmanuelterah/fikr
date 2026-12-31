@@ -4,6 +4,16 @@ These hold for all code written in a Fikr run. Where the project's own written r
 
 `check` enforces the lines marked **[checked]**. The reviewer judges the rest.
 
+## Written for people
+
+Someone who has never seen this code will have to fix it at night. Write it for them. Where another rule here would make the code harder to follow, this one wins, except for correct data and security.
+
+- **The simplest design that meets the plan.** Fewer files, fewer layers, fewer ideas. A pattern, a generic helper or a new abstraction needs a problem that exists today.
+- **A function reads from top to bottom** and fits on a screen. Return early instead of nesting, and stay at three levels at most. **[the script points out what is far beyond that]**
+- **Name the steps.** Give a result in between a name, so that a debugger can show it. No long chains, nested conditions in one expression, or tricks that need a second look.
+- **No surprises.** A function does what its name says and nothing else. What it changes is visible where it is called.
+- **Say why, where nobody could guess.** One line inside the code may give the reason for something that looks odd: `// Why: the bank rounds half up, unlike Math.round for negative amounts`. Never what the code does. **[checked]**
+
 ## Design: SOLID and separate concerns
 
 - **One reason to change.** A function or class does one job. If describing it needs "and", split it.
@@ -30,15 +40,43 @@ Also:
 - Keep transactions short. Never call another service, send mail or wait for a user inside one.
 - A database transaction does not cover other systems. When a write must also reach another service, record the intent in the same transaction and send it afterwards, with retries.
 - Make anything that may be retried safe to run twice, with an idempotency key or a unique constraint.
-- Test the rollback: make the second write fail and assert that the first is gone. Test the race where it matters.
+- Test the rollback: make the second write fail and assert that the first is gone.
 - If the store has no transactions, the plan says what happens after a half-finished write.
+
+## At the same moment
+
+Two requests, two clicks, two workers or a retry will one day run the same code at once. The plan's "At once" line says what they could break. This covers everything shared: rows, files, caches, counters, and variables that live longer than one request.
+
+Take the first of these that fits, since the earlier ones leave less to get wrong:
+
+1. **Share nothing.** Pass values along instead of keeping them in a module or a global.
+2. **Let the database refuse it**: a unique constraint, a check, a foreign key.
+3. **One statement that checks and writes**: `UPDATE wallet SET balance = balance - 80 WHERE id = 1 AND balance >= 80`, and look at how many rows it changed.
+4. **A row lock or a version column**, when several steps are needed. A transaction alone does not stop two requests from reading the same old value: tried on PostgreSQL, two payments at once both went through in 49 of 50 tries.
+5. **A lock or queue of its own**, only when nothing above works.
+
+Never read, wait, and then write what you read. Between those lines, somebody else was there.
+
+**Prove it with a test** for each write that two could reach: start both, wait for both, and check the final state, not only the answers.
+
+    const results = await Promise.allSettled([pay(db, 'w1', 80), pay(db, 'w1', 80)]);
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+    assert.equal(await balance(db, 'w1'), 20);
+
+Run it against the real database engine, in a temporary database. A stand-in in memory answers one after the other and hides the race. Where only a stand-in is possible, make it wait between the read and the write. See the test fail once without the protection, or it proves nothing.
 
 ## Size and speed
 
 First ask how many there will be. The answer decides, and the plan holds it in its Scale line.
 
 - **Take the simplest thing that is fast enough at that size.** For a few dozen items, a plain loop beats every clever structure. For what grows with users, orders or time, the way it grows matters more than any detail.
-- **Nothing twice for every item.** No search through a list, query, request or sort inside a loop over data that grows. Build a Map or Set once, fetch the rows together, or let the database join. **[the script points these out, and the reviewer judges them]**
+- **Nothing twice for every item.** No search through a list, query, request or sort inside a loop over data that grows. Build a Map or Set once, fetch the rows together, or let the database join. **[checked for queries. The script points out the rest, and the reviewer judges it]**
+- **No N+1, also where it does not show.** A query can hide in a helper, or in a field that the ORM loads when it is read. So each list that comes from a database has a test that counts the queries with few records and again with many, and expects the same number:
+
+      const queriesFor = async (n) => { const db = counting(await shopWith(n)); await listOrders(db); return db.count; };
+      assert.equal(await queriesFor(50), await queriesFor(2));
+
+  Count where the queries leave: the log or event of the driver or ORM, or a thin wrapper around it.
 - **Use what exists** before writing your own: the sort, the search, the heap and the text functions of the language, and the indexes of the database. Write an algorithm yourself only when nothing fits, name it in the docstring, and test it against a slow and obvious version.
 
 | To do | Use |

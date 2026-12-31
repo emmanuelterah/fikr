@@ -190,6 +190,13 @@ export function closing(code, from) {
   return at;
 }
 
+/** The reason that lines `n` to `end` carry for an exception, on one of them or in the comment above, or undefined. */
+export function excuse(lang, lines, n, end = n) {
+  const around = lines.slice(n - 1, end);
+  if (isComment(lang, lines[n - 2] || '')) around.unshift(lines[n - 2]);
+  return around.map((l) => l?.match(/standards-ok:\s*(.*?)\s*(\*\/|\})?\s*$/)?.[1]).find(Boolean);
+}
+
 /**
  * Judges one file. `added` holds the 1-based numbers of the lines this run added.
  * Returns {problems, allowed}: what to fix, and the exceptions that carry a reason.
@@ -208,9 +215,7 @@ export function judge(file, text, added) {
   const said = new Set();
   /** Reports lines `n` to `end` once, unless one of them, or the comment above, gives a reason. */
   const report = (n, what, end = n) => {
-    const around = lines.slice(n - 1, end);
-    if (isComment(lang, lines[n - 2] || '')) around.unshift(lines[n - 2]);
-    const reason = around.map((l) => l?.match(/standards-ok:\s*(.*?)\s*(\*\/|\})?\s*$/)?.[1]).find(Boolean);
+    const reason = excuse(lang, lines, n, end);
     if (reason && reason.length >= 10) { if (!said.has(`${n}`)) allowed.push(`${file}:${n}: ${reason}`); said.add(`${n}`); }
     else problems.push([n, `${file}:${n}: ${what}${reason ? ' (the reason given is too short to mean anything)' : ''}`]);
   };
