@@ -23,9 +23,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: "${{ matrix.node }}" }
       - run: node --test
 
@@ -34,24 +34,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
+      # What is downloaded and run is one exact file. After a new version, change its checksum too.
       GITLEAKS: 8.24.3
+      GITLEAKS_SHA: 9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c
+      ELAN: 4.5.0
+      ELAN_SHA: 797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4
       CLAUDE_CODE: 2.1.358
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 24 }
       - run: npm ci --ignore-scripts
       - run: npm run lint
       - name: Python with pytest and hypothesis
-        run: python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q pytest hypothesis && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+        run: python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q pytest==9.2.0 hypothesis==6.179.0 && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
       - name: Lean
         run: |
-          curl -sSfL https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-unknown-linux-gnu.tar.gz | tar xz -C "$RUNNER_TEMP"
+          curl -sSfL -o "$RUNNER_TEMP/elan.tgz" "https://github.com/leanprover/elan/releases/download/v${ELAN}/elan-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$ELAN_SHA  $RUNNER_TEMP/elan.tgz" | sha256sum --check
+          tar xzf "$RUNNER_TEMP/elan.tgz" -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/elan-init" -y --default-toolchain "$(cat reference/oracle/spec/lean-toolchain)"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: gitleaks
-        run: curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS}/gitleaks_${GITLEAKS}_linux_x64.tar.gz" | sudo tar xz -C /usr/local/bin gitleaks
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS}/gitleaks_${GITLEAKS}_linux_x64.tar.gz"
+          echo "$GITLEAKS_SHA  $RUNNER_TEMP/gitleaks.tgz" | sha256sum --check
+          sudo tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C /usr/local/bin gitleaks
       - name: Claude Code
         run: npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE}"
       - name: All tests, and none skipped
