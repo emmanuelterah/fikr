@@ -410,14 +410,14 @@ async function runChecks(run, label, long = false) {
     if (!(e instanceof TooSlow)) throw e;
     refuse(`copying the installed packages took all of the ${minutes(limit)} that the checks have, so none was run. What is copied stays, and the next try goes on from there: ${long ? 'run this again' : slower}.`);
   }
-  const copied = Date.now() - began;
+  const prepared = Date.now() - began;
   const around = surroundings(run, copy?.empty || path.join(runDir, 'logs', 'nowhere'));
   const one = async (name, command, clean) => {
     const t = Date.now();
     const r = t >= until ? { status: null, late: true, unstarted: true, text: '' } : await execute(command, { cwd: clean ? copy.dir : root, env: { ...around.env, ...(clean && copy.env) }, ms: until - t });
     let pass = r.status === 0 && !r.late;
     let text = `$ ${command}\n${r.text}`;
-    if (r.late) text += `\n${r.unstarted ? 'Not started' : 'Stopped'}: the checks took longer than ${minutes(limit)} together${copied > limit / 10 ? `, of which copying the installed packages took ${minutes(copied)}. They stay, so the next time is quicker` : ''}. ${long ? 'Something may be waiting forever, such as a server or a watcher.' : `If nothing hangs, ${slower}.`}`;
+    if (r.late) text += `\n${r.unstarted ? 'Not started' : 'Stopped'}: the checks took longer than ${minutes(limit)} together${prepared > limit / 10 ? `, of which preparing the clean copy took ${minutes(prepared)}${copy?.copied ? '. The installed packages in it stay, so the next time is quicker' : ''}` : ''}. ${long ? 'Something may be waiting forever, such as a server or a watcher.' : `If nothing hangs, ${slower}.`}`;
     // The copy is gone by the time anyone follows a path in the output.
     if (clean) for (const spelled of [(p) => p, (p) => p.replace(/\\/g, '/'), (p) => p.replace(/\\/g, '\\\\')]) text = text.replaceAll(spelled(copy.dir), spelled(root));
     const rewrote = clean ? list(git(['diff', '--name-only', '-z'], { cwd: copy.dir })) : [];

@@ -159,6 +159,19 @@ test('without the key nothing about a sealed run is believed, not even that the 
   p.ok('approve', '--session', 's1'); // with the key it goes on as before
 });
 
+test('colours in the output of a check do not hide what fails', () => {
+  const p = project();
+  p.write('package.json', JSON.stringify({ scripts: { test: 'node --test --test-reporter=spec' } }));
+  p.write('a.test.cjs', "require('node:test')('adds up', () => { throw new Error('no'); });\n");
+  p.git('add', '-A'); p.git('commit', '-q', '-m', 'a test that fails');
+  p.ok('start', 'fix', 'x', '--session', 's1');
+  process.env.FORCE_COLOR = '1'; // as in a terminal
+  const r = spawnSync(process.execPath, [FIKR, 'baseline'], { cwd: p.dir, encoding: 'utf8', env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT')) });
+  delete process.env.FORCE_COLOR;
+  assert.match(r.stdout, /\u001b\[/);
+  assert.match(r.stdout, /test fails before any change, in 1 place\(s\):\n {2}.*a\.test\.cjs > adds up/);
+});
+
 // --- checks on large projects ------------------------------------------------------------
 /** A project with some installed packages and a check that takes as long as asked. */
 function heavy(seconds, home) {
@@ -203,7 +216,7 @@ test('the limit of the checks counts from the start of the command, copying incl
   p.no(/copying the installed packages took all of the[\s\S]*the next try goes on from there: run baseline --long/, 'baseline');
   with_(3000);
   const began = Date.now();
-  assert.match(p.fikr('baseline').out, /took longer than 3 seconds together/);
+  assert.match(p.fikr('baseline').out, /took longer than 3 seconds together(, of which preparing the clean copy took \d+ seconds\. The installed packages in it stay, so the next time is quicker)?\. If nothing hangs/);
   assert.ok(Date.now() - began < 12000, `${Date.now() - began} ms`);
 });
 

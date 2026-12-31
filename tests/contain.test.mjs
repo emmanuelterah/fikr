@@ -146,13 +146,15 @@ test('the time limit is for all checks together, and slow projects are told what
   const home = temp('fikr copy ');
   for (const d of ['scripts', 'agents', 'reference', 'skills', 'hooks', '.claude-plugin']) fs.cpSync(path.join(scripts, '..', d), path.join(home, d), { recursive: true });
   const own = path.join(home, 'scripts', 'fikr.mjs');
-  fs.writeFileSync(own, fs.readFileSync(own, 'utf8').replace(/const CHECKS_MS = [^;]+;/, 'const CHECKS_MS = 8000;'));
+  fs.writeFileSync(own, fs.readFileSync(own, 'utf8').replace(/const CHECKS_MS = [^;]+;/, 'const CHECKS_MS = 12000;'));
   const p = project({ home });
-  p.write('check.cjs', "setTimeout(() => {}, 5000)"); p.git('add', '-A'); p.git('commit', '-qm', 'slow');
+  // The first has seconds to spare, also on a slow computer, and the second cannot finish on any.
+  p.write('check.cjs', "setTimeout(() => {}, Number(process.argv[2] || 1) * 1000)"); p.git('add', '-A'); p.git('commit', '-qm', 'slow');
   p.ok('start', 'fix', 'x', '--session', 's1');
-  p.ok('set-check', 'second', 'node check.cjs'); p.ok('set-check', 'third', 'node check.cjs');
+  p.ok('set-check', 'second', 'node check.cjs 13'); p.ok('set-check', 'third', 'node check.cjs');
   const out = p.ok('baseline');
-  assert.match(out, /PASS {2}test[\s\S]*FAIL {2}second[\s\S]*Stopped: the checks took longer than 8 seconds together[\s\S]*baseline --long[\s\S]*FAIL {2}third[\s\S]*Not started/);
+  assert.match(out, /PASS {2}test[\s\S]*FAIL {2}second[\s\S]*Stopped: the checks took longer than 12 seconds together[\s\S]*baseline --long[\s\S]*FAIL {2}third[\s\S]*Not started/);
+  assert.doesNotMatch(out, /installed packages/); // there are none here
   assert.doesNotMatch(p.ok('baseline', '--long'), /FAIL/);
   p.plan();
   assert.match(p.ok('submit'), /about \d+ seconds together\. Run each as "check --long" in the background/);

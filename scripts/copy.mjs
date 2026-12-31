@@ -264,7 +264,7 @@ function repository(root, dir, git) {
 /**
  * Makes the copy. `tree` is the git tree to hold, `since` the commit the run started from, and `uses` the ignored files
  * that the user lets the checks see. Throws TooSlow when it is not done at the moment `until`. Returns its folder, the variables
- * to run with, what was left out, and `close`.
+ * to run with, what was left out, how many folders of packages were `copied`, and `close`.
  */
 export function cleanCopy(root, git, { tree, since, uses = [], until = Infinity }) {
   const base = claim(root);
@@ -296,6 +296,7 @@ export function cleanCopy(root, git, { tree, since, uses = [], until = Infinity 
     }
     const missing = [];
     const packages = [];
+    let copied = 0;
     for (const entry of list(git(['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']))) {
       const rel = entry.replace(/\/$/, '');
       if (entry.endsWith('/') && installed(path.join(root, rel))) {
@@ -308,6 +309,7 @@ export function cleanCopy(root, git, { tree, since, uses = [], until = Infinity 
         if (fs.existsSync(path.join(dir, rel)) || affordable(path.join(root, rel), Math.min(MOST_BYTES, free(base) / 2))) {
           note();
           sync(root, dir, rel, until);
+          copied++;
         }
         else mirror(root, dir, rel, false, (f) => watched.set(f, look(f)));
       }
@@ -327,7 +329,7 @@ export function cleanCopy(root, git, { tree, since, uses = [], until = Infinity 
       if (isFolder(from)) mirror(root, dir, u, true);
       else { fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(from, to); }
     }
-    return { dir, env: pythonEnv(root, dir, tracked, packages), empty: path.join(base, 'nowhere'), missing, harmed, close };
+    return { dir, env: pythonEnv(root, dir, tracked, packages), empty: path.join(base, 'nowhere'), missing, copied, harmed, close };
   } catch (e) {
     close();
     throw e;

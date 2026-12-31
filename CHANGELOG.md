@@ -16,6 +16,7 @@ An audit got past several gates of 0.8.0. Each is closed for its whole family, w
 - The limit of the checks counts from the start of the command, copying of packages included. A check that was stopped or killed keeps the packages it had copied.
 - An approval that is killed halfway no longer makes a second branch, and keeps the branch that the run started from.
 - Rust's `// SAFETY:` comments are allowed.
+- The tests of Fikr pass in a terminal with Node 24 and later, and on a slow computer.
 - The workflow for GitHub downloads exact versions and compares their checksums.
 - Runs that were open before the update: type `/fikr:resume` once.
 

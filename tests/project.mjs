@@ -15,7 +15,8 @@ export const INSTALL = path.join(scripts, '..', 'install.mjs');
 const made = [];
 export const temp = (name) => { made.push(fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), name)))); return made.at(-1); };
 after(() => { for (const dir of made) { forgetCopy(dir); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } });
-for (const name of Object.keys(process.env)) if (/^CLAUDE|^FIKR_INSIDE$/.test(name)) delete process.env[name]; // these tests may run inside Claude Code
+// These tests may run inside Claude Code, and in a terminal, where Node asks everything it starts for colours.
+for (const name of Object.keys(process.env)) if (/^CLAUDE|^(FIKR_INSIDE|FORCE_COLOR)$/.test(name)) delete process.env[name];
 process.env.FIKR_KEY_DIR = temp('fikr key '); // the tests never touch the key of the person who runs them
 const { forgetCopy } = await import('../scripts/copy.mjs');
 const { sealed } = await import('../scripts/lib.mjs'); // after that line, since it looks for the key when it loads
