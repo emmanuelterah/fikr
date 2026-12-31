@@ -16,7 +16,7 @@ const HARMLESS = [
   /\.stories\.[a-z]+$/i,
 ];
 /** Tests, whose text is full of words like "password". A folder deep inside the source that is only named so does not count. */
-export const TESTS = /[._-](test|spec)\.[^/]+$|(^|\/)(test_[^/]+|conftest)\.py$|(^|\/)(__tests__|__mocks__|e2e|fixtures)\/|(^|\/)src\/test\/|^(tests?|specs?)\/|^(packages|apps|services|libs|crates|modules|plugins)\/[^/]+\/(tests?|specs?)\//i;
+export const TESTS = /[._-](test|spec)\.[^/]+$|(^|\/)(test_[^/]+|tests|conftest)\.py$|(^|\/)(__tests__|__mocks__|e2e|fixtures)\/|(^|\/)src\/test\/|^(tests?|specs?)\/|^(packages|apps|services|libs|crates|modules|plugins)\/[^/]+\/(tests?|specs?)\//i;
 /** Pages and templates: their text is harmless, their tags and expressions are judged. */
 const MARKUP = /\.(html?|xhtml|svg|mdx|astro|erb|ejs|hbs|handlebars|mustache|njk|twig|jinja2?|j2|liquid|haml|slim|pug|cshtml|razor|jsp|tmpl|gohtml|blade\.php)$/i;
 

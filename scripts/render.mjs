@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..').replace(/\\/g, '/');
 export const HARNESSES = ['claude', 'codex', 'antigravity', 'cursor', 'grok', 'opencode', 'other'];
 export const AGENTS = ['scout', 'investigator', 'builder', 'reviewer', 'ciso', 'auditor', 'spec-writer', 'researcher', 'skeptic'];
-export const SKILLS = ['feature', 'fix', 'audit', 'security', 'verified', 'new', 'research', 'map', 'approve', 'status', 'keep', 'resume', 'stop'];
+export const SKILLS = ['feature', 'fix', 'refactor', 'audit', 'security', 'verified', 'new', 'research', 'map', 'approve', 'status', 'keep', 'resume', 'stop'];
 
 /** Command and agent names as this tool spells them. */
 export function names(text, harness) {

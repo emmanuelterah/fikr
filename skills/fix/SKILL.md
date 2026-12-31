@@ -20,7 +20,7 @@ What is special about this job:
 - The plan states the cause, the evidence, and why the bug got through. The fix goes where the cause is, not where the symptom shows.
 - T1 contains a regression test that fails before the fix and passes after it. The builder must see it fail first. If the project has no tests, say in the plan how the fix will be proven instead.
 - Search for the same mistake elsewhere. List what you find; fix it only if it is the same cause.
-- Keep the change minimal. Refactoring is a separate run.
+- Keep the change minimal. Refactoring is a separate run, `/fikr:refactor`.
 
 !`node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" guide`
 

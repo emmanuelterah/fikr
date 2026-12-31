@@ -43,6 +43,7 @@ The installer writes only to your home folder, keeps any hooks you already have,
 | :- | :- |
 | `/fikr:feature add CSV export to the orders page` | Build a feature |
 | `/fikr:fix login fails when the email has a plus sign` | Reproduce a bug, prove its cause, fix it |
+| `/fikr:refactor the order service, it is hard to change` | Make code easier to read, change or scale, while it keeps doing the same |
 | `/fikr:audit` or `/fikr:audit security` | Get ranked problems, then fix the ones you pick |
 | `/fikr:security` or `/fikr:security login` | Have the CISO attack the project, then fix what broke |
 | `/fikr:verified the wallet transfer rules` | Build important logic against rules you approve and a machine checks |
@@ -136,6 +137,19 @@ Tests cannot prove that no race is left. They show that the ones somebody though
 ## Code that people can read
 
 Somebody will have to understand and debug the code without the agent that wrote it. So the simplest design that meets the plan wins, and the reviewer refuses code when he can show a simpler version that does the same. A script points out functions of more than 80 lines, or 200 for a screen, and conditions inside four others.
+
+## Refactoring
+
+`/fikr:refactor` makes code easier to work with, and nobody outside should notice. The proof is that the tests from before still pass, so **the script does not let them change**. Only two things are allowed: what a test imports, since code moves, and new lines beside the old ones.
+
+- The plan names the tests that show what the code does today, in a line "Proven by:". Where there are too few, new ones are written first, and committed before any code moves. So they ran on the old code.
+- Some tests are tied to inner details that have to go. Those change only when the plan names them with a reason under "Changed tests:", and you approve it.
+- The reviewer changes the behaviour in a copy to see whether a test notices, and compares what others rely on: routes, exports, columns, formats and error messages.
+- A bug that turns up stays as it is. You hear of it at the end, and `/fikr:fix` is for that.
+
+Of 50 commits in five open-source projects that called themselves a refactor, 23 changed or deleted tests from before. Some of those also changed what users get, such as a protocol that was no longer supported. That is the kind of thing this rule puts in front of you.
+
+It proves what the tests show, and no more. In Rust, tests often sit in the same file as the code, and the script does not freeze those. It lists changed assertions for the reviewer instead.
 
 ## Research
 
@@ -376,6 +390,7 @@ Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `no
 | What the map reads in a language, and how it follows imports | `scripts/symbols.mjs` and `scripts/links.mjs` |
 | What counts as work that grows too fast, and as a query in a loop | `scripts/cost.mjs` |
 | What counts as hard to read | `scripts/readable.mjs` |
+| What may change in a test during a refactor | `scripts/refactor.mjs` |
 | How an agent works, or its model | `agents/<agent>.md` |
 | What the CISO attacks, and what fails a run | `agents/ciso.md` |
 | The code standards | `reference/standards.md`, and `scripts/standards.mjs`, `scripts/comments.mjs` and `scripts/lexer.mjs` for the checked part |
