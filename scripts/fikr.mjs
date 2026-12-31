@@ -17,13 +17,14 @@ import { execute, noLogins, visible } from './contain.mjs';
 import { recently, take, watching } from './grants.mjs';
 import { handover, readFirst } from './handover.mjs';
 import { effort, spentLines } from './spent.mjs';
-import { repeated } from './cost.mjs';
+import { repeated, usesData } from './cost.mjs';
+import { tangled } from './readable.mjs';
 import { sameOrAbove } from './danger.mjs';
 import { forgotten, openMap } from './map.mjs';
 import * as mapText from './mapText.mjs';
 import * as oracle from './oracle.mjs';
 import { covering, listed, planned, shown, unplanned, wide } from './scope.mjs';
-import { isSource, judge, language } from './standards.mjs';
+import { excuse, isSource, judge, language } from './standards.mjs';
 import { AGENTS, HARNESSES, ROOT, agent, guide, names, standards } from './render.mjs';
 
 const KINDS = ['feature', 'fix', 'audit', 'new', 'security', 'verified'];
@@ -618,9 +619,31 @@ function doubts(run, tree) {
 }
 /** Added code that does the same work again for every item, as one doubt, since it matters only when there are many. */
 function slowly({ state }, code) {
-  const hits = code.flatMap(({ file, text, added }) => repeated(file, text, added).map((h) => ({ ...h, file })));
+  const hits = code.flatMap(({ file, text, added }) => repeated(file, text, added).filter((h) => !h.query).map((h) => ({ ...h, file })));
   if (!hits.length) return [];
   return [{ about: 'size', key: sha(`slow\0${[...new Set(hits.map((h) => `${h.file}\0${h.text}`))].sort().join('\0')}`), text: `work that grows faster than the data: ${hits.slice(0, 8).map((h) => `${h.file}:${h.line} ${h.text}`).join('; ')}${hits.length > 8 ? ` and ${hits.length - 8} more` : ''}. ${state.scale ? `The plan says about the size: ${state.scale}` : 'The plan does not say how much data there will be.'}` }];
+}
+/** Added code that is hard to follow, as one doubt. */
+function knotted(code) {
+  const hits = code.flatMap(({ file, text, added }) => tangled(file, text, added).map((h) => ({ ...h, file })));
+  if (!hits.length) return [];
+  return [{ about: 'reading', key: sha(`knotted\0${[...new Set(hits.map((h) => `${h.file}\0${h.text}`))].sort().join('\0')}`), text: `code that may be hard to follow: ${hits.slice(0, 8).map((h) => `${h.file}:${h.line} ${h.text}`).join('; ')}${hits.length > 8 ? ` and ${hits.length - 8} more` : ''}` }];
+}
+/** Queries that the added code runs again for every item of a loop, and those that carry a reason. */
+function queriesInLoops({ file, text, added }) {
+  const lines = text.split('\n');
+  const out = { problems: [], allowed: [] };
+  for (const h of repeated(file, text, added).filter((x) => x.query)) {
+    const reason = excuse(language(file), lines, h.line);
+    if (reason?.length >= 10) out.allowed.push(`${file}:${h.line}: ${reason}`);
+    else out.problems.push(`${file}:${h.line}: runs a query again for every item of a loop (N+1). Fetch the rows together, join them, or write them in one statement`);
+  }
+  return out;
+}
+/** What the added code does with a database, as the files that read and those that write. */
+function dataIn(code) {
+  const used = code.map(({ file, text, added }) => ({ file, ...usesData(file, text, added) }));
+  return { reads: used.filter((u) => u.reads).map((u) => u.file), writes: used.filter((u) => u.writes).map((u) => u.file) };
 }
 /** The files that a person should read first, with the reason for each. */
 async function firstReads(run) {
@@ -708,11 +731,12 @@ function runStandards(run, code) {
   const allowed = [];
   for (const { file, text, added } of code) {
     const r = judge(file, text, added);
-    problems.push(...r.problems);
-    allowed.push(...r.allowed);
+    const q = queriesInLoops({ file, text, added });
+    problems.push(...r.problems, ...q.problems);
+    allowed.push(...r.allowed, ...q.allowed.filter((a) => !r.allowed.includes(a)));
   }
   const pass = !problems.length;
-  say(`${pass ? 'PASS' : 'FAIL'}  standards  errors, docstrings, comments and silenced linters in the lines this run added`);
+  say(`${pass ? 'PASS' : 'FAIL'}  standards  errors, docstrings, comments, silenced linters and queries in loops, in the lines this run added`);
   if (!pass) {
     say(...problems.slice(0, 40).map((p) => `  ${p}`), ...(problems.length > 40 ? [`  and ${problems.length - 40} more`] : []),
       'Fix the cause. Only a true exception may carry "standards-ok: <reason>" in a comment on that line, and the user will see it.');
@@ -829,6 +853,22 @@ const SHOWN = {
 function unproven(key, report) {
   return SHOWN[key].filter(([heading]) => !substantial(below(report, heading))).map(([heading, what]) => `"## ${heading}": ${what}`);
 }
+/** Whether something is shared that two requests can reach at once, by what the plan says or the code does. */
+const isShared = (state) => Boolean(state.data?.writes.length || (state.atOnce && !/^\W*nothing\b/i.test(state.atOnce)));
+/** What a review must show beyond that, because of what the change does. Reading the code is not enough for these: a query can hide in a helper, and a race in the time between two lines. */
+const PROOFS = [
+  { key: 'queries', heading: 'Queries', when: (state) => Boolean(state.data?.reads.length), what: 'the test file that counts the queries with few records and again with many, and both counts' },
+  { key: 'together', heading: 'At the same moment', when: isShared, what: 'the test file that does the same thing twice at once, and what came out' },
+];
+const NO_PROOF = /^\W*none needed\b\W*/i;
+/** The proofs that this change needs and the review does not give: a test by its name, or "None needed: <why>". */
+function missingProofs(root, state, report) {
+  const tests = projectFiles(root).filter((f) => isTestFile(f) || f.endsWith('.rs'));
+  return PROOFS.filter((p) => p.when(state)).filter(({ heading }) => {
+    const said = below(report, heading) || '';
+    return !(NO_PROOF.test(said) ? substantial(said.replace(NO_PROOF, '')) : substantial(said) && tests.some((f) => said.includes(f)));
+  }).map(({ heading, what }) => `"## ${heading}": ${what}. Or "None needed: <why>", which the user sees`);
+}
 
 function verdict(key, label, args) {
   const [word, ...summary] = args;
@@ -862,7 +902,7 @@ function verdict(key, label, args) {
     if (silent.length) refuse(`review.md must say what you make of each of these, in a line of its own that starts with its number, such as "${silent[0].id}: <why it is right, or that it hides something>":\n  ${silent.map((d) => `${d.id}  ${d.text}`).join('\n  ')}\nOne that hides something is a blocking finding. To say that you did not look at it is no answer.`);
     const built = key === 'review' && pass ? s.tasks.filter((t) => t.status === 'done' && !substantial(judged(report, t.id))) : [];
     if (built.length) refuse(`review.md must say for each task what proves that it is done, in a line of its own that starts with its number, such as "${built[0].id}: <the test or the trial that shows it, and what you tried to break it>":\n  ${built.map((t) => `${t.id}  ${t.title}`).join('\n  ')}\nTo say that you did not look at it is no answer.`);
-    const absent = pass ? unproven(key, report) : [];
+    const absent = pass ? [...unproven(key, report), ...(key === 'review' ? missingProofs(run.root, s, report) : [])] : [];
     if (absent.length) refuse(`${REPORTS[key]} does not show what a pass rests on. It needs a few words under each of these:\n  ${absent.join('\n  ')}`);
     const seen = sha(report);
     if (s.reports?.[key] === seen) refuse(`${REPORTS[key]} is still the one from the last ${label}. Write down what this round found first.`);
@@ -871,6 +911,7 @@ function verdict(key, label, args) {
     s[key] = { pass, tree, head, at: now(), summary: summary.join(' '), open };
     s.verdicts = [...(s.verdicts || []), { of: key, pass, at: now(), head: head.slice(0, 7), summary: summary.join(' '), open }];
     if (key === 'review') s.judged = Object.fromEntries([...(s.doubts || []), ...(pass ? s.tasks : [])].map((d) => [d.id, (judged(report, d.id) || '').slice(0, 400)]));
+    if (key === 'review') s.shown = Object.fromEntries(PROOFS.filter((p) => pass && p.when(s)).map((p) => [p.key, below(report, p.heading).replace(/\s+/g, ' ').slice(0, 400)]));
     s[fails] = pass ? 0 : (s[fails] || 0) + 1;
     if (s[fails] >= MAX_REVIEW_FAILS) s.stuck = `The ${label} failed ${MAX_REVIEW_FAILS} times.`;
   });
@@ -1168,6 +1209,8 @@ const commands = {
     const parts = text.split(/^### (?=T\d+:)/m).slice(1);
     const scale = text.split(/^## Approach\b.*$/m)[1].split(/^## /m)[0].match(/^[\s*_-]*Scale:[\s*_]*([^\s<].*)$/im)?.[1].trim();
     if (!scale || scale.length < 12) refuse('the Approach section needs a line "Scale: <how much there will be, and what the chosen way costs then>", such as "Scale: up to 50,000 orders. Looked up through a Map, so one pass over them". Where size plays no part, write "Scale: does not matter, <why>".');
+    const atOnce = text.split(/^## Approach\b.*$/m)[1].split(/^## /m)[0].match(/^[\s*_-]*At once:[\s*_]*([^\s<].*)$/im)?.[1].trim();
+    if (!atOnce || atOnce.length < 12) refuse('the Approach section needs a line "At once: <what goes wrong when two requests arrive at the same moment, and what stops it>", such as "At once: two payments could spend the same balance, so one UPDATE checks and lowers it". Where nothing is shared, write "At once: nothing is shared, <why>".');
     const security = text.split(/^## Security\b.*$/m)[1].split(/^## /m)[0];
     const [, level, reason] = security.match(/^[\s*_-]*Risk:[\s*_]*(low|high)\b(?!\s*(?:or|\/)\s*high)[\s*:.,;(\u2013\u2014-]*(.*)$/im) || [];
     if (!level || !reason.trim()) refuse('the Security section needs a line "Risk: low" or "Risk: high", followed by the reason. If in doubt, it is high.');
@@ -1209,14 +1252,14 @@ const commands = {
       if (!/\blake\b.*--wfail/.test(state.checks.spec || '')) refuse('the check named "spec" must run lake build with --wfail.');
       if (!/test_differential/.test(state.checks.oracle || '')) refuse('the check named "oracle" must run tests/test_differential.py.');
     }
-    const patch = { tasks, draft: draft && { hash: draft, covers }, checkFiles, planned: scope.paths, known, research, scale, risk: { level: level.toLowerCase(), reason: reason.trim() }, submitted: { at: now(), plan: sha(text) } };
+    const patch = { tasks, draft: draft && { hash: draft, covers }, checkFiles, planned: scope.paths, known, research, scale, atOnce, risk: { level: level.toLowerCase(), reason: reason.trim() }, submitted: { at: now(), plan: sha(text) } };
     Object.assign(state, patch);
     update('plan', ({ state: fresh }) => Object.assign(fresh, patch));
     say(`Plan accepted with ${tasks.length} task(s).`, 'Checks that will gate every commit:', showChecks(state));
     say(state.risk.level === 'low'
       ? `Risk: low (${state.risk.reason}). Tell the user the CISO will not run unless the finished code turns out to touch something sensitive, and that they can ask for him anyway.`
       : `Risk: high (${state.risk.reason}). The CISO will attack the finished code.`);
-    say(`Scale: ${scale}`);
+    say(`Scale: ${scale}`, `At once: ${atOnce}`);
     const packages = scope.paths.filter((f) => MANIFEST.test(f));
     say('Tell the user what the approach rests on. Research:', ...researchLines(research).map((l) => `  ${l}`), ...(research.none && packages.length ? [`  The plan may change ${packages.join(', ')}. If it adds a dependency, that choice was not researched, and the user should know.`] : []));
     if (aside.length) say(`Note: these untracked files of the user changed during planning: ${aside.slice(0, 10).join(', ')}. They are not part of this run. If an agent changed one, restore it now with: git show ${state.startTree.slice(0, 12)}:<path>`);
@@ -1335,11 +1378,12 @@ const commands = {
       refuse(`project files changed while the checks ran, so the result says nothing about the current code:\n  ${files.slice(0, 15).join('\n  ')}\nRun check again when nothing else is editing the project. If a check writes these files itself, its output belongs in .gitignore.`);
     }
     const old = results.filter((x) => x.known).map((x) => ({ key: sha(`known\0${x.name}\0${x.known.join('\0')}`), text: `the check "${x.name}" still fails in ${x.known.length} place(s), as before the run: ${x.known.slice(0, 8).join('; ')}${x.known.length > 8 ? ` and ${x.known.length - 8} more` : ''}. Reason in the plan: ${run.state.known[x.name].reason}` }));
-    const found = [...doubts(run, tree), ...fewer, ...old, ...slowly(run, code), ...overlooked(run, tree)];
+    const found = [...doubts(run, tree), ...fewer, ...old, ...slowly(run, code), ...knotted(code), ...overlooked(run, tree)];
+    const data = dataIn(code);
     const { state } = record(({ state: s }) => {
       s.allowed = run.state.allowed;
       const { ids, open } = numbered(s, found);
-      Object.assign(s, { doubtIds: ids, doubts: open, most: more(s.most, results) });
+      Object.assign(s, { doubtIds: ids, doubts: open, data, most: more(s.most, results) });
       s.tries = { passed: (s.tries?.passed || 0) + (pass ? 1 : 0), failed: (s.tries?.failed || 0) + (pass ? 0 : 1), ms: (s.tries?.ms || 0) + took };
       s.check = { pass, tree, at: now(), results: results.map(({ name, pass: p, known }) => ({ name, pass: p, known: known?.length || undefined })) };
       s.checkFails = pass ? 0 : s.checkFails + 1;
@@ -1532,6 +1576,7 @@ const commands = {
       '## Commits', log, '', '## Tasks',
       ...state.tasks.map((t) => `- ${t.id} ${t.status}: ${t.title}${t.commit && t.status === 'done' ? ` (in ${t.commit})` : ''}${t.reason ? `. Reason given: ${t.reason}\n  The reviewer: ${state.judged?.[t.id] || 'not judged'}` : ''}`), '',
       ...(state.scale ? ['## Size', state.scale, ''] : []),
+      ...(state.atOnce ? ['## Two requests at once', state.atOnce, ''] : []),
       ...(state.research ? ['## Research', ...researchLines(state.research).map((l) => (l.startsWith('  ') ? l : `- ${l}`)), ''] : []),
       '## Read these first', ...reads, '',
       '## Proof',
@@ -1545,13 +1590,14 @@ const commands = {
       ...(state.tries ? [`- The checks passed ${state.tries.passed} and failed ${state.tries.failed} times along the way`] : []),
       ...(state.passEnv?.length ? [`- The checks could see these variables of your computer: ${state.passEnv.join(', ')}`] : []),
       ...(state.witnessed ? [] : ['- No hook ran in this tool, so nothing proves that you approved the plan yourself, or that a separate agent reviewed the work.']),
+      ...PROOFS.filter((p) => state.shown?.[p.key]).map((p) => `- ${p.heading}: ${state.shown[p.key]}`),
       `- Independent review: ${state.review.summary}`,
       tested ? `- Security test: ${state.security.summary}`
         : `- Security test: not run. The approved plan rated this low risk (${state.risk.reason}), and the script found nothing sensitive in the finished code.`,
       `- Details, with the notes that did not block: ${Object.values(REPORTS).filter((f) => fs.existsSync(path.join(runDir, f))).join(', ')}, in the run folder`,
       ...(verdicts.some((v) => !v.pass) ? ['', '## Every verdict', ...verdicts.map((v) => `- ${v.at.slice(0, 16).replace('T', ' ')} ${REPORTS[v.of].replace('.md', '')} at ${v.head}: ${v.pass ? 'pass' : 'FAIL'}, ${v.summary}${v.open?.length && !v.pass ? ` (${v.open.join('; ')})` : ''}`)] : []),
       ...(extras.length ? ['', '## Files that the plan did not name', 'Below each is what the reviewer said.', ...extras.map(judgedLine)] : []),
-      ...(wondered.length ? ['', '## Size and reach', 'What the script saw and could not judge. Below it is what the reviewer said.', ...wondered.map(judgedLine)] : []),
+      ...(wondered.length ? ['', '## Size, reach and reading', 'What the script saw and could not judge. Below it is what the reviewer said.', ...wondered.map(judgedLine)] : []),
       ...(doubted.length ? ['', '## Changes to tests and checks', 'Each can be right, or can hide a broken program. Below it is what the reviewer said.', ...doubted.map(judgedLine)] : []),
       ...(state.allowed?.length ? ['', '## Exceptions to the code standards', ...state.allowed.map((a) => `- ${a}`)] : []),
       ...(cleared(state).length ? ['', '## Looked like secrets, and were cleared', 'Check these yourself before you push.', ...cleared(state).map((c) => `- ${c}`)] : []),
@@ -1629,6 +1675,8 @@ const commands = {
       if (state.doubts?.length) say('Changes to tests and checks, and what else the script noticed, for the reviewer to judge one by one:', ...state.doubts.map((d) => `  ${d.id}  ${d.text}`));
       if (state.allowed?.length) say('Exceptions to the code standards, for the reviewer to judge:', ...state.allowed.map((a) => `  ${a}`));
       if (cleared(state).length) say('Looked like secrets and were cleared, for the reviewer to judge:', ...cleared(state).map((c) => `  ${c}`));
+      const proofs = PROOFS.filter((p) => p.when(state));
+      if (proofs.length) say('Because of what this change does, the review must also show:', ...proofs.map((p) => `  ## ${p.heading}: ${p.what}`));
       say(`Checks on current code: ${word(state.check)}`, `Review of current code: ${word(state.review)}`, `CISO: ${cisoReasons(run).join('; ') || 'not needed so far'}`, `Security test of current code: ${word(state.security)}`);
       for (const [key, name] of Object.entries(REPORTS)) {
         const last = state[key];

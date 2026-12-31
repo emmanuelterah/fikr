@@ -77,6 +77,8 @@ const HISTORY = [
 ];
 const strip = (text) => text.split('\n').map((l) => l.replace(/^\s*(\/\*\*?|\/\/[/!]?|\*(?!\/)|#(?!#))?\s?/, '').replace(/\s*\*\/\s*$/, '').replace(/<\/?(summary|para|see\w*)\b[^>]*>/g, '').trim());
 const MAX = 2;
+/** The one kind of comment inside code: a single line that says why something is there that a reader would wonder about. */
+const WHY = /^(?:\/\/|#|\/\*)\s*Why:\s+\S.{8,130}$/;
 const MAX_WITH_SECTIONS = 4;
 
 /** Says what is wrong with a docstring's wording, or null. */
@@ -99,8 +101,10 @@ export function judgeWording(lang, text, added, said = comments(lang, text)) {
     const n = touched(c);
     if (!n || DIRECTIVE.test(c.text)) continue;
     const doc = lang === 'go' || lang === 'rb' ? documents(lang, lines, c) : c.own && DOC[lang]?.test(c.text);
-    const why = doc ? wordy(c.text, lang) : null;
-    if (!doc) out.push([n, 'is a comment. Use a clearer name, or say it in the docstring if a caller needs it']);
+    const reason = !doc && WHY.test(c.text);
+    const why = doc || reason ? wordy(c.text.replace(/Why:\s*/, ''), lang) : null;
+    if (!doc && !reason) out.push([n, 'is a comment. Use a clearer name, or say it in the docstring if a caller needs it. Only a reason that nobody could guess may stand in the code, on one line: "Why: <the reason>"']);
+    else if (reason && why) out.push([n, `the comment ${why}`]);
     else if (why) out.push([c.start, `the docstring ${why}`]);
   }
   if (lang === 'py') for (const d of pythonDocs(lines)) { const why = touched(d) && wordy(d.text, lang); if (why) out.push([d.start, `the docstring ${why}`]); }

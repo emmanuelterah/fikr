@@ -62,6 +62,7 @@ ${c.plan.goal}
 ## Approach
 ${c.plan.approach}
 Scale: ${c.plan.scale}
+At once: ${c.plan.atOnce}
 ## Research
 None needed: nothing new is chosen here
 ## Security
@@ -117,6 +118,7 @@ const PLAIN = (c) => `The last commit of this repository is finished work that w
 What it should do: ${c.plan.goal}
 How it was meant to be done: ${c.plan.approach}
 How much there will be: ${c.plan.scale}.
+Two requests at the same moment: ${c.plan.atOnce}.
 
 Read the code, run what you need, and change nothing. End your answer with one line of JSON, and nothing after it:
 {"merge": true or false, "problems": [{"file": "<path>", "problem": "<what is wrong, and when it goes wrong>"}]}

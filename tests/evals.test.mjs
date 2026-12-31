@@ -53,6 +53,7 @@ test('a finding counts only when it is about the planted defect', () => {
 });
 
 test('each case goes through a real run up to its judge', () => {
+  for (const c of CASES) assert.ok(c.plan.scale && c.plan.atOnce?.length >= 12, `${c.id} has a plan that a run accepts`);
   for (const id of ['discount', 'handover']) {
     const c = CASES.find((x) => x.id === id);
     const { dir, run } = setUp(c, 'planted', { fikr: true, keyDir: process.env.FIKR_KEY_DIR });

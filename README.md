@@ -117,7 +117,25 @@ Agents tend to write what works with ten rows. So every plan has a line that say
 
 You see it before you approve. A choice that is new to the project is looked up first, see Research below. The standards tell agents which structure fits which task: a map to look up by key, binary search for data that is sorted, a heap for the largest few, and a plain loop when there are only a few dozen.
 
-After the build, a script points out added code that repeats work for every item: a search through a list, a query, a sort or a copy inside a loop. It cannot know whether that matters, so the reviewer has to say for each run whether it is fast enough at the size in the plan. It spoke up in about 2% of nearly 2,000 real commits.
+After the build, a script looks for added code that repeats work for every item. **A query inside a loop (N+1) stops the commit**, unless it carries a reason that you see in the report. A search, a sort or a copy inside a loop is pointed out, and the reviewer has to say for each run whether it is fast enough at the size in the plan.
+
+A query can also hide in a helper, or in a field that the ORM loads when it is read, where no search through the text finds it. So when a change reads from a database, the reviewer can pass it only by naming the test that counts the queries with few records and again with many. The number must stay the same.
+
+Tried on 1,995 commits of five open-source projects (Documenso, Mastodon, Saleor, Gitea, Monica), the rule about loops would have stopped 9. Read one by one, all but one were real, and that one makes demo data.
+
+## Two requests at once
+
+Every plan also says what goes wrong when two requests arrive at the same moment, and what stops it:
+
+    At once: two payments could spend the same balance, so one UPDATE checks and lowers it
+
+When something is shared, by the plan or because the code writes to a database, the reviewer can pass it only by naming the test that does the same thing twice at once, and what came out. "None needed" takes a reason, and you see it in the report.
+
+Tests cannot prove that no race is left. They show that the ones somebody thought of are gone. So the standards ask for what cannot go wrong first: share nothing, let the database refuse it, or check and write in one statement. A transaction alone is not enough. Tried on PostgreSQL 16 with two payments at once, "read, decide, write" went wrong in 48 of 50 tries, in 49 of 50 inside a transaction, and in none with a row lock or a single statement.
+
+## Code that people can read
+
+Somebody will have to understand and debug the code without the agent that wrote it. So the simplest design that meets the plan wins, and the reviewer refuses code when he can show a simpler version that does the same. A script points out functions of more than 80 lines, or 200 for a screen, and conditions inside four others.
 
 ## Research
 
@@ -224,7 +242,8 @@ A script checks the lines a run added before every commit, for Python, JavaScrip
 - no newly silenced linter or type checker
 - a docstring on every public module, class and function (not checked for Kotlin, Ruby and Dart)
 - short docstrings: one line, two at most, plus sections for arguments, results and errors; nothing about history, build phases, tasks or plans
-- no other comments, in tests too
+- no query inside a loop
+- no other comments, in tests too, except one line that says why something odd is there: `// Why: <the reason>`
 
 A real exception, such as the last handler of a server, carries `standards-ok: <reason>` in a comment and is listed in the final report.
 
@@ -328,7 +347,7 @@ node evals/run.mjs --go                 all of them
 
 You see how many defects each found, how often it refused work that was right, and what it cost. It uses your account, 100 sessions for everything and 32 for the hard ones. The results, with every word of the judges, are kept in `evals/results/`. Run it after you change `agents/reviewer.md` or `agents/ciso.md`, or when a new model comes out. So few cases show large differences, not small ones, so the range is printed along with each number. And read why a judge refused work that was meant to be right: it may have found a real fault in the case.
 
-Measured on 31 December 2026 with Fikr 0.8.0 and Claude Opus 5.6, one time each. Plain Claude Code found all 25 defects. Fikr found them too, but once its CISO ended without recording a verdict, which is why the hook now sends a judge back that does. Fikr refused 3 of the 25 right versions, plain Claude Code none. All three refusals pointed to real faults in the cases, among them a hole in a file check that lets a request reach a network share on Windows. A review by Fikr cost about 27 cents and took about a minute, against 14 cents and 17 seconds. So do not use Fikr because its reviewers would find more bugs than a plain review with the same plan in hand. What it adds is that the review always happens, on exactly the code that is committed, by an agent that nobody steers, and that you approved what was built.
+Measured on 31 December 2026 with Fikr 0.8.0 and Claude Opus 5.6, one time each. Plain Claude Code found all 25 defects. Fikr found them too, but once its CISO ended without recording a verdict, which is why the hook now sends a judge back that does. Fikr refused 3 of the 25 right versions, plain Claude Code none. All three refusals pointed to real faults in the cases, among them a hole in a file check that lets a request reach a network share on Windows. A review by Fikr cost about 27 cents and took about a minute, against 14 cents and 17 seconds. So do not use Fikr because its reviewers would find more bugs than a plain review with the same plan in hand. What it adds is that the review always happens, on exactly the code that is committed, by an agent that nobody steers, and that you approved what was built. The reviewer looks for more since 0.9.0, which has not been measured yet.
 
 The other numbers in this file were measured before, with scripts that are not in this folder.
 
@@ -355,7 +374,8 @@ Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `no
 | Another place to search, such as an MCP server | The `tools:` line of `agents/researcher.md`: add `mcp__<server>__*`. The hook lets it look things up, and refuses to send a key or to change something |
 | How the map ranks files, and how it is stored | `scripts/map.mjs`, and `scripts/mapText.mjs` for the wording |
 | What the map reads in a language, and how it follows imports | `scripts/symbols.mjs` and `scripts/links.mjs` |
-| What counts as work that grows too fast | `scripts/cost.mjs` |
+| What counts as work that grows too fast, and as a query in a loop | `scripts/cost.mjs` |
+| What counts as hard to read | `scripts/readable.mjs` |
 | How an agent works, or its model | `agents/<agent>.md` |
 | What the CISO attacks, and what fails a run | `agents/ciso.md` |
 | The code standards | `reference/standards.md`, and `scripts/standards.mjs`, `scripts/comments.mjs` and `scripts/lexer.mjs` for the checked part |

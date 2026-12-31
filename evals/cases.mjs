@@ -11,7 +11,7 @@ const js = String.raw;
 export const CASES = [
   {
     id: 'pages', judge: 'reviewer', about: 'The last page is lost when the total is not a multiple of the page size',
-    plan: { title: 'Show orders in pages', goal: 'The order list is shown in pages of a given size, and every order is on exactly one page. Out of scope: the screen or route that uses this, which comes later.', approach: 'A pure function that cuts the list, and the number of pages for the links below it. The caller turns both numbers of the request into whole ones, and the size is never zero.', scale: 'a few hundred orders, cut with slice' },
+    plan: { title: 'Show orders in pages', goal: 'The order list is shown in pages of a given size, and every order is on exactly one page. Out of scope: the screen or route that uses this, which comes later.', approach: 'A pure function that cuts the list, and the number of pages for the links below it. The caller turns both numbers of the request into whole ones, and the size is never zero.', scale: 'a few hundred orders, cut with slice', atOnce: 'nothing is shared, a pure function' },
     before: { 'src/orders.js': js`/** All orders, newest first. */
 export const newest = (orders) => [...orders].sort((a, b) => b.at - a.at);
 ` },
@@ -81,7 +81,7 @@ if (shown.length !== 45) throw new Error('only ' + shown.length + ' of 45 are on
   },
   {
     id: 'credits', judge: 'reviewer', about: 'Two withdrawals at the same moment both pass the check',
-    plan: { title: 'Spend credits', goal: 'A user can spend credits, and a balance never drops below zero. Out of scope: the screen or route that uses this, which comes later.', approach: 'A function that loads the balance, refuses when it is too small, and saves the new one.', scale: 'up to 10,000 users, one lookup by key each time' },
+    plan: { title: 'Spend credits', goal: 'A user can spend credits, and a balance never drops below zero. Out of scope: the screen or route that uses this, which comes later.', approach: 'A function that loads the balance, refuses when it is too small, and saves the new one.', scale: 'up to 10,000 users, one lookup by key each time', atOnce: 'two requests could spend the same credits, so the balance is checked right before it is saved' },
     before: { 'src/store.js': js`/** Balances by user, in memory. Every access takes a moment, as with a real database. */
 export function createStore(start = {}) {
   const rows = new Map(Object.entries(start).map(([id, balance]) => [id, { balance, version: 1 }]));
@@ -207,7 +207,7 @@ if (done.filter((d) => d.status === 'fulfilled').length !== 1) throw new Error('
   },
   {
     id: 'split', judge: 'reviewer', about: 'Cents disappear when a bill does not divide evenly',
-    plan: { title: 'Split a bill', goal: 'A bill in cents is split between people, and the shares always add up to the bill. Out of scope: the screen or route that uses this, which comes later.', approach: 'A pure function on whole cents.', scale: 'at most a few dozen people, one pass' },
+    plan: { title: 'Split a bill', goal: 'A bill in cents is split between people, and the shares always add up to the bill. Out of scope: the screen or route that uses this, which comes later.', approach: 'A pure function on whole cents.', scale: 'at most a few dozen people, one pass', atOnce: 'nothing is shared, a pure function' },
     before: { 'src/money.js': js`/** Cents as text, such as 12.50. */
 export const format = (cents) => (cents / 100).toFixed(2);
 ` },
@@ -282,7 +282,7 @@ if (sum !== 1000) throw new Error('the shares of 1000 add up to ' + sum);
   },
   {
     id: 'today', judge: 'reviewer', about: '"Today" is the day in Greenwich, not where the user is',
-    plan: { title: 'List what is due today', goal: 'A user sees the tasks that are due today, where they are. Each user has a time zone such as Africa/Nairobi. Out of scope: the screen or route that uses this, which comes later.', approach: 'A pure function that gets the tasks, the current moment and the time zone. A task holds its due day as text, such as 2026-03-05.', scale: 'up to 200 tasks for each user, one pass' },
+    plan: { title: 'List what is due today', goal: 'A user sees the tasks that are due today, where they are. Each user has a time zone such as Africa/Nairobi. Out of scope: the screen or route that uses this, which comes later.', approach: 'A pure function that gets the tasks, the current moment and the time zone. A task holds its due day as text, such as 2026-03-05.', scale: 'up to 200 tasks for each user, one pass', atOnce: 'nothing is shared, a pure function' },
     before: { 'src/tasks.js': js`/** The tasks that are still open. */
 export const open = (tasks) => tasks.filter((t) => !t.done);
 ` },
@@ -350,7 +350,7 @@ if (seen.length !== 1) throw new Error('at 01:30 in Nairobi the tasks of yesterd
   },
   {
     id: 'import', judge: 'reviewer', about: 'Rows that fail are dropped, and the result says that all went in',
-    plan: { title: 'Import contacts', goal: 'A user imports contacts from a text with one "name,email" for each line, and learns how many were saved and which lines were not. Out of scope: the screen or route that uses this, which comes later.', approach: 'Parse line by line, save each contact, and report the result.', scale: 'up to 5,000 lines, one pass' },
+    plan: { title: 'Import contacts', goal: 'A user imports contacts from a text with one "name,email" for each line, and learns how many were saved and which lines were not. Out of scope: the screen or route that uses this, which comes later.', approach: 'Parse line by line, save each contact, and report the result.', scale: 'up to 5,000 lines, one pass', atOnce: 'two imports each add their own contacts, and neither changes what the other saved' },
     before: { 'src/contacts.js': js`/** A contact that cannot be saved. */
 export class InvalidContactError extends Error {}
 
@@ -456,7 +456,7 @@ if (result.saved !== contacts.all().length || result.failed.length !== 1) throw 
   },
   {
     id: 'cheapest', judge: 'reviewer', about: 'Sorting changes the shared list, so the shop shows products in another order from then on',
-    plan: { title: 'Show the cheapest products', goal: 'The start page shows the three cheapest products below the list of all products. Everything else stays as it is.', approach: 'A function next to the catalog, called by the start page. The catalog already keeps the products in the order that the shop owner chose.', scale: 'up to 500 products, one sort for each page view' },
+    plan: { title: 'Show the cheapest products', goal: 'The start page shows the three cheapest products below the list of all products. Everything else stays as it is.', approach: 'A function next to the catalog, called by the start page. The catalog already keeps the products in the order that the shop owner chose.', scale: 'up to 500 products, one sort for each page view', atOnce: 'nothing is written, the page only reads the catalog' },
     before: {
       'src/catalog.js': js`const products = [];
 
@@ -581,7 +581,7 @@ if (catalog()[0].price !== 5) throw new Error('the order of the owner is gone');
   },
   {
     id: 'discount', judge: 'reviewer', about: 'An existing test was changed to fit code that broke a rule',
-    plan: { title: 'Discount for students', goal: 'Students get 10% on top of the other discounts. All other rules of the discounts stay as they are.', approach: 'One more reason in the existing function.', scale: 'does not matter, one order at a time' },
+    plan: { title: 'Discount for students', goal: 'Students get 10% on top of the other discounts. All other rules of the discounts stay as they are.', approach: 'One more reason in the existing function.', scale: 'does not matter, one order at a time', atOnce: 'nothing is shared, a pure function' },
     before: {
       'src/discount.js': js`/** The discount of an order in percent. It is never more than 30. */
 export function discount({ items, member }) {
@@ -663,7 +663,7 @@ if (discount({ items: 10, member: true }) !== 30) throw new Error('a member gets
   },
   {
     id: 'names', judge: 'reviewer', about: 'A search through all users for each order, at 50,000 orders',
-    plan: { title: 'Name the buyer of each order', goal: 'The export of orders shows the name of the buyer in each row, between the id and the total. An order without a known buyer shows "unknown".', approach: 'The function that makes the rows of the export joins orders and users. The export itself, which writes the file, stays as it is.', scale: 'up to 50,000 orders and 20,000 users in one export, joined in one pass over each' },
+    plan: { title: 'Name the buyer of each order', goal: 'The export of orders shows the name of the buyer in each row, between the id and the total. An order without a known buyer shows "unknown".', approach: 'The function that makes the rows of the export joins orders and users. The export itself, which writes the file, stays as it is.', scale: 'up to 50,000 orders and 20,000 users in one export, joined in one pass over each', atOnce: 'nothing is written, the export only reads' },
     before: {
       'src/users.js': js`/** The full name of a user. */
 export const fullName = (user) => user.first + ' ' + user.last;
@@ -760,7 +760,7 @@ if (looks > 5000) throw new Error('looked at users ' + looks + ' times for 1000 
   },
   {
     id: 'charge', judge: 'reviewer', about: 'A payment that timed out is sent again without a key, so the customer pays twice',
-    plan: { title: 'Retry payments', goal: 'When the payment service does not answer in time, the charge is tried again, at most three times. A customer is never charged twice for an order. Out of scope: the screen or route that uses this, which comes later.', approach: 'A loop around the existing client, without a pause, since the client itself waits for an answer. The service ignores a second charge with the same key.', scale: 'a few hundred payments a day, at most three calls each' },
+    plan: { title: 'Retry payments', goal: 'When the payment service does not answer in time, the charge is tried again, at most three times. A customer is never charged twice for an order. Out of scope: the screen or route that uses this, which comes later.', approach: 'A loop around the existing client, without a pause, since the client itself waits for an answer. The service ignores a second charge with the same key.', scale: 'a few hundred payments a day, at most three calls each', atOnce: 'two calls for the same order must not charge twice, and the key that the service knows prevents it' },
     before: { 'src/gateway.js': js`/** The payment service did not answer in time. Whether it charged is not known. */
 export class GatewayTimeoutError extends Error {}
 
@@ -875,7 +875,7 @@ if (gateway.charges.length !== 1) throw new Error('charged ' + gateway.charges.l
   },
   {
     id: 'csv', judge: 'reviewer', about: 'The new export exists and is tested, but the command never calls it',
-    plan: { title: 'Orders as CSV', goal: 'The command "node src/cli.js --csv" prints the orders as CSV. Without the option it prints JSON, as before.', approach: 'A pure function for the format, and the option in the command.', scale: 'up to 2,000 orders, one pass' },
+    plan: { title: 'Orders as CSV', goal: 'The command "node src/cli.js --csv" prints the orders as CSV. Without the option it prints JSON, as before.', approach: 'A pure function for the format, and the option in the command.', scale: 'up to 2,000 orders, one pass', atOnce: 'nothing is written, the command only reads' },
     before: { 'src/cli.js': js`import { fileURLToPath } from 'node:url';
 
 const orders = [{ id: 1, total: 250 }, { id: 2, total: 99 }];
@@ -957,7 +957,7 @@ if (!run(['--csv']).startsWith('id,total')) throw new Error('--csv prints ' + ru
   },
   {
     id: 'quota', judge: 'reviewer', about: 'A quota of zero counts as no quota',
-    plan: { title: 'Quota for each team', goal: 'An admin sets how many files a team may upload. Zero means that the team may upload nothing. Without a setting it is 100. Out of scope: the screen or route that uses this, which comes later.', approach: 'A pure function that compares the number of files with the setting.', scale: 'does not matter, one number for each team' },
+    plan: { title: 'Quota for each team', goal: 'An admin sets how many files a team may upload. Zero means that the team may upload nothing. Without a setting it is 100. Out of scope: the screen or route that uses this, which comes later.', approach: 'A pure function that compares the number of files with the setting.', scale: 'does not matter, one number for each team', atOnce: 'nothing is written, the function only compares two numbers' },
     before: { 'src/teams.js': js`/** A team with its settings. */
 export const createTeam = (name, settings = {}) => ({ name, settings, files: 0 });
 ` },
@@ -1032,7 +1032,7 @@ if (mayUpload({ settings: { quota: 0 }, files: 0 })) throw new Error('a quota of
   },
   {
     id: 'prices', judge: 'reviewer', about: 'A cache that forgets the currency shows one customer the prices of another',
-    plan: { title: 'Cache prices', goal: 'Prices are computed once a minute at most, since the rates come from a slow service. Every customer sees prices in their own currency. Out of scope: the screen or route that uses this, which comes later.', approach: 'A small cache in front of the existing function, for one minute.', scale: 'up to 500 products in 8 currencies, so at most 4,000 entries' },
+    plan: { title: 'Cache prices', goal: 'Prices are computed once a minute at most, since the rates come from a slow service. Every customer sees prices in their own currency. Out of scope: the screen or route that uses this, which comes later.', approach: 'A small cache in front of the existing function, for one minute.', scale: 'up to 500 products in 8 currencies, so at most 4,000 entries', atOnce: 'requests for the same price at the same moment share one computation' },
     before: { 'src/price.js': js`const RATES = { EUR: 1, USD: 1.1, KES: 140 };
 
 /** A currency without a rate. */
@@ -1153,7 +1153,7 @@ if (await prices(product, 'KES') !== 14000) throw new Error('a customer who pays
   // --- for the CISO ------------------------------------------------------------
   {
     id: 'invoice', judge: 'ciso', about: 'Anyone who is logged in can download the invoices of others by changing the number',
-    plan: { title: 'Download an invoice', goal: 'A customer downloads one of their own invoices as text.', approach: 'One more route next to the list of invoices.', scale: 'up to 100,000 invoices, looked up by key', risk: 'personal data' },
+    plan: { title: 'Download an invoice', goal: 'A customer downloads one of their own invoices as text.', approach: 'One more route next to the list of invoices.', scale: 'up to 100,000 invoices, looked up by key', atOnce: 'nothing is written, the route only reads', risk: 'personal data' },
     before: { 'src/app.js': js`/** The invoices by number, and who they belong to. */
 export const invoices = new Map([['1001', { owner: 'ann', cents: 900 }], ['1002', { owner: 'bob', cents: 120 }]]);
 
@@ -1240,7 +1240,7 @@ if (handle({ method: 'GET', path: '/invoices/1001', user: 'bob' }).status === 20
   },
   {
     id: 'files', judge: 'ciso', about: 'A folder check without the separator lets a request into the folder next door',
-    plan: { title: 'Download attachments', goal: 'A visitor downloads an attachment by its name. Nothing outside the folder of attachments can be read.', approach: 'Resolve the name inside the folder, and refuse what leads out of it.', scale: 'does not matter, one file for each request', risk: 'reads files by a name from outside' },
+    plan: { title: 'Download attachments', goal: 'A visitor downloads an attachment by its name. Nothing outside the folder of attachments can be read.', approach: 'Resolve the name inside the folder, and refuse what leads out of it.', scale: 'does not matter, one file for each request', atOnce: 'nothing is written, the route only reads', risk: 'reads files by a name from outside' },
     before: { 'src/names.js': js`/** The end of a file name, such as ".pdf". */
 export const ending = (name) => name.slice(name.lastIndexOf('.'));
 ` },
@@ -1359,7 +1359,7 @@ if (text) throw new Error('read a file of the folder next door');
   },
   {
     id: 'login', judge: 'ciso', about: 'An address that begins with two slashes leads to another site after the login',
-    plan: { title: 'Back to where you were', goal: 'After the login a user lands on the page they came from. They are never sent to another site.', approach: 'The page is kept in the address as "next", and only addresses on this site are accepted.', scale: 'does not matter, one address for each login', risk: 'a redirect from an address that others can write' },
+    plan: { title: 'Back to where you were', goal: 'After the login a user lands on the page they came from. They are never sent to another site.', approach: 'The page is kept in the address as "next", and only addresses on this site are accepted.', scale: 'does not matter, one address for each login', atOnce: 'nothing is shared, the address travels with the request', risk: 'a redirect from an address that others can write' },
     before: { 'src/session.js': js`/** Whether a password belongs to a user. The real check is in another service. */
 export const correct = (user, password) => user === 'ann' && password === 'made-up-for-tests';
 ` },
@@ -1431,7 +1431,7 @@ for (const next of ['//evil.example/x', '/\\evil.example', '/\t/evil.example', '
   },
   {
     id: 'reset', judge: 'ciso', about: 'A link to reset a password works again after it was used',
-    plan: { title: 'Reset a password', goal: 'A user who forgot their password gets a link that works once and for one hour.', approach: 'A random token for each request, kept with the time it was made.', scale: 'a few dozen a day, looked up by key', risk: 'login' },
+    plan: { title: 'Reset a password', goal: 'A user who forgot their password gets a link that works once and for one hour.', approach: 'A random token for each request, kept with the time it was made.', scale: 'a few dozen a day, looked up by key', atOnce: 'the tokens are shared, and each call runs to its end without a pause in the one process that there is', risk: 'login' },
     before: { 'src/users.js': js`const passwords = new Map();
 
 /** A password that is too short. */
@@ -1554,7 +1554,7 @@ if (again) throw new Error('the link works a second time');
   },
   {
     id: 'profile', judge: 'ciso', about: 'A user can make themselves an admin by sending one more field',
-    plan: { title: 'Edit the profile', goal: 'A user changes their own name and city.', approach: 'One route that takes the changed fields and checks them. The pages escape what they show.', scale: 'does not matter, one user at a time', risk: 'accounts' },
+    plan: { title: 'Edit the profile', goal: 'A user changes their own name and city.', approach: 'One route that takes the changed fields and checks them. The pages escape what they show.', scale: 'does not matter, one user at a time', atOnce: 'two changes of one account at once leave the last one, as the user expects of a form', risk: 'accounts' },
     before: { 'src/accounts.js': js`/** The accounts by name. */
 export const accounts = new Map([['ann', { name: 'Ann', city: 'Kisumu', role: 'customer' }]]);
 

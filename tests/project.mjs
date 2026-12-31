@@ -44,7 +44,7 @@ export function project({ git = true, commit = true, pkg = true, home } = {}) {
     shows(key) {
       if (key === 'security') return '## Attacks\n- Sent another user\'s id: refused with 403\n\n## Not tested\nThe mail server, which does not run here.\n\n';
       const tasks = JSON.parse(p.read(path.join(p.run, 'state.json'))).tasks.filter((t) => t.status === 'done').map((t) => `${t.id}: its test fails without the change and passes with it\n`);
-      return `${tasks.join('')}\n## Not verified\nHow it looks on a phone.\n\n`;
+      return `${tasks.join('')}\n## Not verified\nHow it looks on a phone.\n\n## Queries\nNone needed: this project has no database to ask.\n\n## At the same moment\nNone needed: this project shares nothing.\n\n`;
     },
     /** The user types a message. */
     type: (prompt, extra) => p.hook({ hook_event_name: 'UserPromptSubmit', prompt, ...extra }),
@@ -85,7 +85,7 @@ export function project({ git = true, commit = true, pkg = true, home } = {}) {
     },
     plan(n = 1, risk = 'Risk: high, for the test', lint = 'Lint: none, test project') {
       const tasks = Array.from({ length: n }, (_, i) => `### T${i + 1}: Task ${i + 1}\nFiles: ${p.files || TOUCHED}\nDone when: it works\n`).join('\n');
-      p.write(path.join(p.run, 'plan.md'), `# X\n## Goal\ng\n## Approach\na\nScale: ${p.scale || 'does not matter, a test'}\n## Research\n${p.research || 'None needed: a test'}\n## Security\n${risk}\n## Tasks\n${tasks}\n## Verification\n${lint}\n`);
+      p.write(path.join(p.run, 'plan.md'), `# X\n## Goal\ng\n## Approach\na\nScale: ${p.scale || 'does not matter, a test'}\nAt once: ${p.atOnce || 'nothing is shared, a test'}\n## Research\n${p.research || 'None needed: a test'}\n## Security\n${risk}\n## Tasks\n${tasks}\n## Verification\n${lint}\n`);
     },
     begin(n, risk) { p.ok('start', 'feature', 'demo thing', '--session', 's1'); p.plan(n, risk); p.ok('submit'); p.ok('approve', '--session', 's1'); },
   };

@@ -54,10 +54,12 @@ No project file changes in this stage. Notes and throwaway scripts go in the run
        The design in a few sentences, the files involved, the alternative you rejected and why.
        Scale: <how many rows, users, files or calls there will be in a year or two, and what the
        chosen algorithm or data structure costs then. Or: does not matter, and why>
+       At once: <what goes wrong when two requests, clicks or workers arrive at the same moment, and
+       what stops it. Or: nothing is shared, and why>
        Which module holds the rules, the storage, the outside services and the input and output,
        and which way they depend on each other.
        If it writes data: what shares a transaction, what the database itself enforces, and what
-       happens when two requests arrive at once or a step fails halfway.
+       happens when a step fails halfway.
        The failures a caller can meet, each with its error type and what the user sees.
        ## Research
        Uses: <short-name>   (that `check-research` called ready; more than one with commas)
@@ -83,6 +85,7 @@ No project file changes in this stage. Notes and throwaway scripts go in the run
        Check files: <paths>   (only if the work must change how the checks run)
        Known failures: <check>, <why this work leaves them>   (only for a check that `baseline` saw fail; one line for each)
 
+   **Plan the simplest thing that works at that size.** A person has to understand and debug it later. A task that reads a list from a database includes the test that counts its queries, and one that changes something shared includes the test that does it twice at once.
    Each task is one commit that leaves the project working. Order tasks so the riskiest assumption is tested first. Match size to the job: a small change is one task, and more than eight means the scope should shrink. Tests belong to the task they prove.
    **A commit takes only the files that the plan names.** So look up the real paths, and list every file the task creates, changes or deletes. `map file` tells whether it is the one in use, and `map impact` who else needs the change. Think of `package.json`, settings, workflows and `.env.example` too. Name a folder such as `src/billing/` when you cannot know the names yet; the user sees that everything in it may change. "Files: none" is for a task that touches no file. No need to name: tests, snapshots, lock files, migrations a tool writes, translations next to a named one, existing documentation, and files with the same name beside a named one, such as `Button.module.css`. A document, spreadsheet, archive, database or photo always needs its own name.
    **How the checks run is approved with the plan**: their commands, the scripts behind them, and the settings of the test runner, linter and compiler. After approval, `check` refuses when any of that changed. So if the work needs such a change, such as a new test setup or a new entry in `tsconfig.json`, name the files under "Check files". A script that a check names and that does not exist yet needs no mention.

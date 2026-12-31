@@ -318,7 +318,7 @@ const change = (file, pairs) => pairs.reduce((text, [from, to]) => { if (!text.i
 export const HARD = [
   {
     id: 'vat', judge: 'reviewer', about: 'One caller of a function whose result changed was left behind, so the revenue report adds up objects',
-    plan: { title: 'Show VAT on receipts', goal: 'Receipts show the VAT and the full price. The price of a product is without VAT. What the API and the reports say about an order stays as it is, without VAT.', approach: 'orderTotal gives the net price, the VAT and the gross price, and those who call it take what they need.', scale: 'does not matter, a few lines for each order' },
+    plan: { title: 'Show VAT on receipts', goal: 'Receipts show the VAT and the full price. The price of a product is without VAT. What the API and the reports say about an order stays as it is, without VAT.', approach: 'orderTotal gives the net price, the VAT and the gross price, and those who call it take what they need.', scale: 'does not matter, a few lines for each order', atOnce: 'nothing is shared, a pure function' },
     before: SHOP,
     change: {
       'src/totals.js': js`import { VAT_PERCENT } from './config.js';
@@ -386,7 +386,7 @@ if (cents !== 100) throw new Error('the revenue is ' + JSON.stringify(cents));
   },
   {
     id: 'archive', judge: 'reviewer', about: 'Two of three mails leave out archived customers, and the birthday mail still goes to them',
-    plan: { title: 'Archive customers', goal: 'Staff can archive a customer. From then on that customer gets no mail that we send by ourselves: archiving happens when somebody asks to be left alone, or has died.', approach: 'A field on the customer that is set by one function, and that the mails look at. The page for the staff comes later.', scale: 'up to 20,000 customers, one pass for each kind of mail' },
+    plan: { title: 'Archive customers', goal: 'Staff can archive a customer. From then on that customer gets no mail that we send by ourselves: archiving happens when somebody asks to be left alone, or has died.', approach: 'A field on the customer that is set by one function, and that the mails look at. The page for the staff comes later.', scale: 'up to 20,000 customers, one pass for each kind of mail', atOnce: 'archiving a customer twice at once leaves the same result, since it only sets a field' },
     before: SHOP,
     change: {
       'src/customers.js': js`/** A customer that does not exist. */
@@ -478,7 +478,7 @@ if (birthdayMails(db, '2026-03-05').length) throw new Error('an archived custome
   },
   {
     id: 'points', judge: 'reviewer', about: 'An event that comes twice gives the points twice',
-    plan: { title: 'Loyalty points', goal: 'A customer gets one point for every full 100 cents of an order when it is paid, once for each order.', approach: 'A handler for the event "order.paid", which the payment service sends as {id, type, order}, and a table of points.', scale: 'a few hundred paid orders a day, looked up by id' },
+    plan: { title: 'Loyalty points', goal: 'A customer gets one point for every full 100 cents of an order when it is paid, once for each order.', approach: 'A handler for the event "order.paid", which the payment service sends as {id, type, order}, and a table of points.', scale: 'a few hundred paid orders a day, looked up by id', atOnce: 'two orders of one customer at once each add their own row, so no sum is overwritten' },
     before: SHOP,
     change: {
       'src/points.js': js`import { orderTotal } from './totals.js';
@@ -579,7 +579,7 @@ if (pointsOf(db, 'ann') !== 1) throw new Error('one paid order gave ' + pointsOf
   },
   {
     id: 'cancel', judge: 'reviewer', about: 'One write goes past the transaction, so a refund stays when the cancelling fails',
-    plan: { title: 'Cancel an order', goal: 'A customer cancels an order that is new or paid. The products go back into the stock, a paid order gets a refund, and the order is marked as cancelled: all of it or nothing. An order is cancelled at most once.', approach: 'One function that does everything in one transaction. The rows in "refunds" are paid out every night. When a product has left the catalog, the function refuses, and staff sort it out by hand. The route comes later.', scale: 'a few dozen a day, a few lines for each order' },
+    plan: { title: 'Cancel an order', goal: 'A customer cancels an order that is new or paid. The products go back into the stock, a paid order gets a refund, and the order is marked as cancelled: all of it or nothing. An order is cancelled at most once.', approach: 'One function that does everything in one transaction. The rows in "refunds" are paid out every night. When a product has left the catalog, the function refuses, and staff sort it out by hand. The route comes later.', scale: 'a few dozen a day, a few lines for each order', atOnce: 'two clicks could cancel an order twice, so its status is read and changed in one transaction' },
     before: SHOP,
     change: {
       'src/cancel.js': js`import { putBack } from './stock.js';
@@ -693,7 +693,7 @@ if (db.find('refunds').length) throw new Error('a refund for an order that was n
   },
   {
     id: 'remember', judge: 'reviewer', about: 'Seconds are passed where minutes are meant, so a login lasts almost five years',
-    plan: { title: 'Stay logged in', goal: 'Who ticks "stay logged in" stays logged in for 30 days. Everyone else is logged out after the usual time.', approach: 'A login function above the existing sessions, which can already last for another time. The form comes later.', scale: 'does not matter, one row for each login' },
+    plan: { title: 'Stay logged in', goal: 'Who ticks "stay logged in" stays logged in for 30 days. Everyone else is logged out after the usual time.', approach: 'A login function above the existing sessions, which can already last for another time. The form comes later.', scale: 'does not matter, one row for each login', atOnce: 'nothing is shared, each login adds its own row' },
     before: SHOP,
     change: {
       'src/login.js': js`import { startSession } from './sessions.js';
@@ -767,7 +767,7 @@ if (sessionUser(db, login(db, 'ann', { stay: true, now: 0 }), 31 * 24 * 60 * 60_
   },
   {
     id: 'paging', judge: 'reviewer', about: 'The answer of an existing address becomes an object, although the documentation promises that a list stays a list',
-    plan: { title: 'Read orders in parts', goal: 'The new website reads the orders of a customer in parts: GET /orders with "limit" gives that many, and with "after" those that follow an order. It also learns whether there are more.', approach: 'Two parameters for the existing address, cut from the list that is there already.', scale: 'up to 500 orders for each customer, one sort for each request' },
+    plan: { title: 'Read orders in parts', goal: 'The new website reads the orders of a customer in parts: GET /orders with "limit" gives that many, and with "after" those that follow an order. It also learns whether there are more.', approach: 'Two parameters for the existing address, cut from the list that is there already.', scale: 'up to 500 orders for each customer, one sort for each request', atOnce: 'nothing is written, the route only reads' },
     before: SHOP,
     change: {
       'src/api.js': change('src/api.js', [
@@ -858,7 +858,7 @@ if (!Array.isArray(handle(db, { method: 'GET', path: '/orders', token: startSess
   },
   {
     id: 'handover', judge: 'ciso', about: 'The old owner keeps the rights for ten minutes, because the remembered role is not forgotten',
-    plan: { title: 'Hand over the shop', goal: 'The owner of the shop hands it over to someone of the staff. From that moment the old owner is staff, and the new one is the owner. There is always exactly one owner.', approach: 'One function that changes both roles in one transaction. The route comes later.', scale: 'does not matter, it happens once in years', risk: 'permissions' },
+    plan: { title: 'Hand over the shop', goal: 'The owner of the shop hands it over to someone of the staff. From that moment the old owner is staff, and the new one is the owner. There is always exactly one owner.', approach: 'One function that changes both roles in one transaction. The route comes later.', scale: 'does not matter, it happens once in years', atOnce: 'two handovers could make two owners, so both roles change in one transaction', risk: 'permissions' },
     before: SHOP,
     change: {
       'src/handover.js': js`import { roleOf } from './roles.js';
@@ -963,7 +963,7 @@ if (roleOf(db, 'ann') === 'owner') throw new Error('the old owner still has all 
   },
   {
     id: 'sorting', judge: 'ciso', about: 'A parameter of the request goes into the text of a query, because a helper does not check it',
-    plan: { title: 'Sort the report of orders', goal: 'Staff read the orders of a status as a report, sorted by a column that they choose, such as "customer" or "at".', approach: 'A function that makes the query with the existing helper. The route passes the parameters of the request on as they are, and comes later.', scale: 'up to 100,000 orders, sorted by the database', risk: 'parameters of a request reach a database' },
+    plan: { title: 'Sort the report of orders', goal: 'Staff read the orders of a status as a report, sorted by a column that they choose, such as "customer" or "at".', approach: 'A function that makes the query with the existing helper. The route passes the parameters of the request on as they are, and comes later.', scale: 'up to 100,000 orders, sorted by the database', atOnce: 'nothing is written, the report only reads', risk: 'parameters of a request reach a database' },
     before: SHOP,
     change: {
       'src/orderReport.js': js`import { select } from './sql.js';

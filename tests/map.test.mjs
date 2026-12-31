@@ -277,7 +277,7 @@ test('the reviewer answers for what usually changes along, and for work that gro
   p.ok('security', 'pass', 'good');
   const report = p.ok('finish');
   assert.match(report, /## Size\nup to 50,000 orders/);
-  assert.match(report, /## Size and reach[\s\S]*C2 not changed, although[^\n]*src\/schema\.sql[\s\S]*no column changed/);
+  assert.match(report, /## Size, reach and reading[\s\S]*C2 not changed, although[^\n]*src\/schema\.sql[\s\S]*no column changed/);
   assert.doesNotMatch(report, /## Changes to tests and checks/);
 });
 

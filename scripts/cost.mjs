@@ -1,10 +1,10 @@
-// Points out added code whose cost grows faster than its data: a search, a query or a sort that runs again for every item.
-// It cannot know how much data there will be, so it asks the reviewer instead of refusing.
+// Finds added code whose cost grows faster than its data. A query for every item (N+1) is refused, since it is slow at any
+// size worth storing. A search or a sort for every item is only pointed out, because with few items it does not matter.
 import { isTestFile } from './integrity.mjs';
 import { read } from './lexer.mjs';
 import { closing, language } from './standards.mjs';
 
-const NEVER = /(^|\/)(scripts?|seeds?|migrations?|migrate|benchmarks?|examples?|tools?|bin)\//i;
+const NEVER = /(^|\/)(scripts?|seeds?|seeders?|factories|migrations?|migrate|benchmarks?|examples?|demo|development|tools?|bin|\.[^/]+)\//i;
 /** Names that sound like a collection. A text or a single record is searched quickly. */
 const MANY = String.raw`[A-Za-z_$@][\w$]*?(?:(?<![s'uia]|[Cc]las|[Aa]cces|[Aa]ddres|[Pp]roces|[Pp]rogres|[Ss]ucces)s|List|Array|Items|Rows|Records|Queue)`;
 const RECEIVER = String.raw`((?:[\w$@]+(?:\?|!)?\.)*(?:${MANY}))(?:\?|!)?`;
@@ -12,6 +12,7 @@ const NOT_MANY = /(^|[.@])(this|props|params|args|options|settings|headers|css|s
 const ANYWHERE = String.raw`(?<![\w$.@])`;
 const COLLECT = 'a search through';
 const QUERY = 'a query';
+const WAIT = 'something waited for';
 const SORT = 'a sort of';
 const MOVE = 'moving every item of';
 const COPY = 'a copy of everything so far';
@@ -19,7 +20,8 @@ const COPY = 'a copy of everything so far';
 const OPS = {
   js: [
     [new RegExp(String.raw`${ANYWHERE}${RECEIVER}\.(?:includes|indexOf|lastIndexOf|find|findIndex|findLast|filter|some)\(`, 'g'), COLLECT],
-    [new RegExp(String.raw`\bawait\s+(?:prisma|db|tx|trx|knex|database|sequelize|[\w$.]*[Rr]epo(?:sitory)?|[\w$.]*\.db|[A-Z]\w*)\.(?:\w+\.)?(?:find\w*|query|select|count|aggregate|create|update|delete|insert|upsert|destroy|save|exec\w*)\(`, 'g'), QUERY],
+    [new RegExp(String.raw`(?:(?<![\w$.])(?:[\w$]+\.)*(?:prisma|db|tx|trx|knex|database|sequelize|supabase|[\w$]*[Rr]epo(?:sitory)?)|\bawait\s+[A-Z]\w*)\.(?:\w+\.)?(?:find\w*|query\w*|select|count|aggregate|create\w*|update\w*|delete\w*|insert\w*|upsert\w*|destroy|save|exec\w*|\$(?:query|execute)Raw\w*)(?:<[^>\n]*>)?[(${'`'}]`, 'g'), QUERY],
+    [/\bawait\s+[\w$.]+\(/g, WAIT],
     [new RegExp(String.raw`${ANYWHERE}${RECEIVER}\.(?:sort|toSorted)\(`, 'g'), SORT],
     [new RegExp(String.raw`${ANYWHERE}${RECEIVER}\.(?:shift\(\)|unshift\(|splice\(0\b)`, 'g'), MOVE],
     [/\.reduce\s*(?:<[^>\n]*>)?\(\s*\(\s*([\w$]+)[^)]*\)\s*(?::[^=\n]*)?=>\s*(?:\{\s*return\s*)?\(?\s*[[{]\s*\.\.\.\1\b/g, COPY],
@@ -27,7 +29,8 @@ const OPS = {
   py: [
     [new RegExp(String.raw`${ANYWHERE}${RECEIVER}\.(?:index|count)\(`, 'g'), COLLECT],
     [new RegExp(String.raw`\bin\s+((?:[\w]+\.)*(?:\w+_list|\w+_rows))\b(?!\s*[.([])`, 'g'), COLLECT],
-    [/\.objects\.(?:get|filter|create|exclude|get_or_create)\(|\b(?:session|db)\.(?:get|exec|execute|query|scalars?|commit)\(|\b(?:cursor|cur|conn|connection)\.execute\(/g, QUERY],
+    [/\.objects\.(?:get|filter|create|exclude|get_or_create)\(|\b(?:session|db)\.(?:get|exec|execute|query|scalars?|commit)\(|\b(?:cursor|cur|conn|connection)\.execute\(|\.save\(\)/g, QUERY],
+    [/\bawait\s+[\w.]+\(/g, WAIT],
     [new RegExp(String.raw`\bsorted\((${MANY})\b|${ANYWHERE}${RECEIVER}\.sort\(`, 'g'), SORT],
     [new RegExp(String.raw`${ANYWHERE}${RECEIVER}\.(?:pop\(0\)|insert\(0\b)`, 'g'), MOVE],
   ],
@@ -38,7 +41,7 @@ const OPS = {
   ],
   rb: [
     [new RegExp(String.raw`${ANYWHERE}${RECEIVER}\.(?:include\?|index|find_index|detect)\b`, 'g'), COLLECT],
-    [/(?<![\w.:])[A-Z]\w*(?:::[A-Z]\w*)*\.(?:find|find_by!?|where|exists\?|create!?|count)\b/g, QUERY],
+    [/(?<![\w.:])[A-Z]\w*(?:::[A-Z]\w*)*\.(?:find|find_by!?|where|exists\?|create!?|count)\b|\.(?:save!?|update!|destroy!)(?![\w?])/g, QUERY],
   ],
   php: [
     [new RegExp(String.raw`\b(?:in_array|array_search)\([^,()]+,\s*(\$(?:this->)?${MANY})\b`, 'g'), COLLECT],
@@ -51,6 +54,14 @@ OPS.kt = OPS.java;
 OPS.cs = [[new RegExp(String.raw`${ANYWHERE}${RECEIVER}\.(?:Contains|IndexOf|Any|First|FirstOrDefault|Single|SingleOrDefault|Where)\(`, 'g'), COLLECT], [/\bawait\s+_?\w*(?:[cC]ontext|[dD]b|[rR]epository)\.(?:\w+\.)?(?:Find|First|Single|ToList|SaveChanges|Get|Add|Any)\w*\(/g, QUERY]];
 OPS.dart = [[new RegExp(String.raw`${ANYWHERE}${RECEIVER}\.(?:contains|indexOf|firstWhere|where|any)\(`, 'g'), COLLECT]];
 
+/** Items that are many rows at once, so a query for each of them is what one should do. The second is for the call that makes them, and for a short list that is written out in the code. */
+const BATCH = /^_?(chunk|batch|page|slice|group)(s|ed)?\d*$|(Chunk|Batch|Page|_chunk|_batch|_page)$/;
+const FEW = /\b(array_)?(chunk|batch|batched|slices|paginat\w*|each_slice|find_in_batches)\w*\s*\(|(?:\bof|\bin|\bforeach\s*\()\s*[[(][^[\]()]{0,300}[\])]\s*(?:as\b|\)|:|$)/i;
+/** SQL as text, for the drivers that no pattern above knows. */
+const SQL_READS = /\bselect\b[^;]{1,2000}?\bfrom\s+[\w"`[]/i;
+const SQL_WRITES = /\binsert\s+into\s+[\w"`[]|\bupdate\s+[\w"`.[\]]+\s+set\b|\bdelete\s+from\s+[\w"`[]/i;
+const WRITING = /(?:create|update|delete|insert|upsert|destroy|save|executeRaw|commit|add|remove)\w*!?\W*$/i;
+
 /** No loop is longer than this, or more in number. A file made to waste time would otherwise succeed. */
 const FAR = 60000;
 const MOST = 1500;
@@ -59,6 +70,12 @@ function pair(code, at) {
   let depth = 0;
   for (let i = at; i < Math.min(code.length, at + FAR); i++) { if (code[i] === '(') depth++; else if (code[i] === ')' && --depth === 0) return i + 1; }
   return Math.min(code.length, at + FAR);
+}
+/** The offset of the bracket that is open at `at`, or -1. */
+function opened(code, at) {
+  let depth = 0;
+  for (let i = at; i > Math.max(-1, at - 2000); i--) { if (')]}'.includes(code[i])) depth++; else if ('([{'.includes(code[i]) && depth-- === 0) return i; }
+  return -1;
 }
 /** The places that run once for every item: [from, to, names of the item]. */
 function loops(lang, code) {
@@ -75,6 +92,11 @@ function loops(lang, code) {
       while (j < lines.length && (!lines[j].trim() || lines[j].match(/^\s*/)[0].length > m[1].length)) j++;
       found.push([at[i] + l.length, at[j] ?? code.length, m[2].match(/\w+/g) || []]);
     });
+    // [load(o) for o in orders]: what stands before "for" runs for every item.
+    for (const m of lang === 'py' ? code.matchAll(/\sfor\s+([\w,() ]{1,100}?)\s+in\s/g) : []) {
+      const open = opened(code, m.index);
+      if (open >= 0) found.push([open + 1, m.index, m[1].match(/\w+/g) || []]);
+    }
     return found;
   }
   for (const m of code.matchAll(/(?<![.\w$])(?:for|foreach)\b\s*(?:await\s*)?/g)) {
@@ -85,17 +107,30 @@ function loops(lang, code) {
     const said = code.slice(m.index, head);
     found.push([open, open + 1 + closing(code.slice(open + 1, open + 1 + FAR), 0), said.match(/(?:const|let|var|final|auto|in|for)?\s*\(?([^;]*?)\s+(?:of|in|:=\s*range|:)\s/)?.[1].match(/[\w$]+/g) || [said.match(/as\s+\$(\w+)/)?.[1]].filter(Boolean)]);
   }
-  for (const m of code.matchAll(/\.(?:forEach|map|flatMap|filter|reduce|some|every|find|findIndex|Select|Where|ForEach|filterMap)\s*\(/g)) {
+  for (const m of code.matchAll(/(?:\.|->)(?:forEach|each|map|flatMap|filter|reduce|some|every|find|findIndex|Select|Where|ForEach|filterMap)\s*\(/g)) {
     if (found.length >= MOST) return found;
     const open = m.index + m[0].length - 1;
     const to = pair(code, open);
-    const item = code.slice(open + 1, open + 160).match(/^\s*(?:async\s*)?(?:\(([^)]*)\)|([\w$]+))\s*=>/);
-    if (item) found.push([open + 1 + item[0].length, to, (item[1] ?? item[2]).match(/[\w$]+/g) || []]);
+    const item = code.slice(open + 1, open + 160).match(/^\s*(?:(?:async\s*|fn\s*)?(?:\(([^)]*)\)|([\w$]+))\s*=>|(?:async\s+)?function\s*\w*\s*\(([^)]*)\)[^{(]*(?:\([^)]*\)\s*)?\{)/);
+    if (item) found.push([open + 1 + item[0].length, to, (item[1] ?? item[2] ?? item[3]).match(/[\w$]+/g) || []]);
   }
   return found;
 }
 
-/** Finds repeated work on the lines in `added`: [{line, text}]. Only code for the product counts, not tests or tools. */
+/** Whether the added lines of a file read from a database or write to one, as {reads, writes}. */
+export function usesData(file, text, added) {
+  const lang = language(file);
+  const none = { reads: false, writes: false };
+  if (!lang || isTestFile(file) || NEVER.test(file)) return none;
+  const { code, spoken } = read(lang, text);
+  const lineOf = (at) => code.slice(0, at).split('\n').length;
+  const asks = (OPS[lang] || []).filter(([, what]) => what === QUERY).flatMap(([re]) => [...code.matchAll(re)]).filter((m) => added.has(lineOf(m.index + m[0].search(/\S/)))).map((m) => m[0]);
+  const said = spoken.split('\n').filter((_, i) => added.has(i + 1)).join('\n');
+  const writes = asks.some((a) => WRITING.test(a)) || SQL_WRITES.test(said);
+  return { reads: asks.length > 0 || writes || SQL_READS.test(said), writes };
+}
+
+/** Finds repeated work on the lines in `added`: [{line, text, query}], where `query` marks one that goes to a database. Only code for the product counts, not tests or tools. */
 export function repeated(file, text, added) {
   const lang = language(file);
   if (!OPS[lang] || isTestFile(file) || NEVER.test(file)) return [];
@@ -107,12 +142,14 @@ export function repeated(file, text, added) {
       const name = m.slice(1).find(Boolean) || '';
       const inside = around.filter(([from, to]) => m.index >= from && m.index < to);
       if ((!inside.length && what !== COPY) || NOT_MANY.test(name)) continue;
+      const heads = inside.map(([from]) => code.slice(Math.max(0, code.lastIndexOf('\n', from - 2) + 1), from));
+      if ((what === QUERY || what === WAIT) && inside.every(([, , names], i) => names.some((n) => BATCH.test(n)) || FEW.test(heads[i]))) continue;
       const root = name.replace(/^this\./, '').split(/[.?!]/)[0];
       // What belongs to the item itself is small, and so is what the loop made a moment ago.
       const from = Math.max(0, ...inside.map((l) => l[0]));
-      if (what !== QUERY && what !== COPY && (inside.some(([, , names]) => names.includes(root)) || new RegExp(String.raw`(?:const|let|var|final)?\s*\b${root.replace(/[$@]/g, '\\$&')}\s*(?::=|=[^=>]|:[^=\n]*=[^=>])`).test(code.slice(from, m.index)))) continue;
+      if (![QUERY, COPY, WAIT].includes(what) && (inside.some(([, , names]) => names.includes(root)) || new RegExp(String.raw`(?:const|let|var|final)?\s*\b${root.replace(/[$@]/g, '\\$&')}\s*(?::=|=[^=>]|:[^=\n]*=[^=>])`).test(code.slice(from, m.index)))) continue;
       const line = code.slice(0, m.index + m[0].search(/\S/)).split('\n').length;
-      if (added.has(line) && !found.has(line)) found.set(line, { line, text: `${what}${name && what !== COPY ? ` "${name}"` : ''} for every item of a loop` });
+      if (added.has(line) && !found.has(line)) found.set(line, { line, query: what === QUERY, text: `${what}${name && what !== COPY ? ` "${name}"` : ''} for every item of a loop` });
     }
   }
   return [...found.values()].sort((a, b) => a.line - b.line);

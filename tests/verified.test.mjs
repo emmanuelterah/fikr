@@ -19,6 +19,7 @@ g
 ## Approach
 a
 Scale: does not matter, a test
+At once: nothing is shared, a test
 ## Research
 None needed: a test
 ## Security
