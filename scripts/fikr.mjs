@@ -11,7 +11,8 @@ import { BROKEN, REPORTS, doubt, findActive, findings, nextStep, sealed } from '
 import { DEPTHS, SOURCES, STALE_DAYS, gaps as researchGaps, keyOf, lookUp, parse, verdicts, weak, weigh } from './research.mjs';
 import { exposure, readChange } from './risk.mjs';
 import { hint, scanLine, scanPath } from './secrets.mjs';
-import { cleanCopy, forgetCopy } from './copy.mjs';
+import { TooSlow, cleanCopy, forgetCopy } from './copy.mjs';
+import { PLAIN, decode, hidden, isReadable, uncovered, unpadded } from './diff.mjs';
 import { execute, noLogins, visible } from './contain.mjs';
 import { recently, take, watching } from './grants.mjs';
 import { handover, readFirst } from './handover.mjs';
@@ -58,7 +59,7 @@ function texts(root, specs) {
     const [, size] = all.toString('utf8', at, end).match(/ blob (\d+)$/) || [];
     at = end + 1;
     if (size === undefined) continue;
-    found.set(spec, all.toString('utf8', at, at + Number(size)));
+    found.set(spec, decode(all.subarray(at, at + Number(size))));
     at += Number(size) + 1;
   }
   return found;
@@ -137,6 +138,8 @@ function need(stage) {
   }
   return run;
 }
+/** States that /fikr:resume cannot put right: there is nothing to read, or no way to tell who wrote it. */
+const HOPELESS = ['unreadable', 'keyless'];
 const planPath = (run) => path.join(run.runDir, 'plan.md');
 const planHash = (run) => (fs.existsSync(planPath(run)) ? sha(fs.readFileSync(planPath(run), 'utf8').replace(/\r\n/g, '\n')) : null);
 
@@ -260,6 +263,7 @@ const close = (run, stage) => withLock(run.runDir, () => {
   target.state.ended = now();
   save(target);
   fs.rmSync(path.join(run.root, '.fikr', 'active'), { force: true });
+  fs.rmSync(path.join(run.root, '.fikr', 'judges'), { recursive: true, force: true });
   forgetCopy(run.root);
 });
 
@@ -380,7 +384,7 @@ const showChecks = ({ checks, inFolder = [] }) => {
   return rows.length ? rows.join('\n') : '  (none)';
 };
 /** The clean copy of what a commit with this tree would hold. */
-const copyOf = ({ root, state }, tree) => cleanCopy(root, (args, cwd = root, input) => git(args, { cwd, input }).out, { tree, since: state.base || 'HEAD', uses: state.uses });
+const copyOf = ({ root, state }, tree, until) => cleanCopy(root, (args, cwd = root, input) => git(args, { cwd, input }).out, { tree, since: state.base || 'HEAD', uses: state.uses, until });
 const minutes = (ms) => (ms < 90 * 1000 ? `${Math.round(ms / 1000)} seconds` : `${Math.round(ms / 60000)} minutes`);
 /** What the checks may see of the user's environment, and the names of what they do not see. */
 function surroundings({ state }, empty) {
@@ -396,16 +400,24 @@ async function runChecks(run, label, long = false) {
   const outside = (name) => !hasHead(root) || Boolean(state.inFolder?.includes(name));
   // After the first approval, "before the run" is the commit it started from, not what the run made of it.
   const tree = label === 'baseline' && state.branch ? git(['rev-parse', `${state.base}^{tree}`], { cwd: root }).out : candidate(run);
-  const copy = Object.keys(state.checks).every(outside) ? null : copyOf(run, tree);
-  const around = surroundings(run, copy?.empty || path.join(runDir, 'logs', 'nowhere'));
+  // The shell call that runs this has a limit of its own, and it does not know that packages are copied first.
+  const began = Date.now();
   const limit = long ? LONG_CHECKS_MS : CHECKS_MS;
-  const until = Date.now() + limit;
+  const until = began + limit;
+  const slower = `run ${label} --long in the background of the shell tool, with a timeout of ${LONG_CHECKS_MS} ms, and wait for it`;
+  let copy = null;
+  try { if (!Object.keys(state.checks).every(outside)) copy = copyOf(run, tree, until); } catch (e) {
+    if (!(e instanceof TooSlow)) throw e;
+    refuse(`copying the installed packages took all of the ${minutes(limit)} that the checks have, so none was run. What is copied stays, and the next try goes on from there: ${long ? 'run this again' : slower}.`);
+  }
+  const copied = Date.now() - began;
+  const around = surroundings(run, copy?.empty || path.join(runDir, 'logs', 'nowhere'));
   const one = async (name, command, clean) => {
     const t = Date.now();
     const r = t >= until ? { status: null, late: true, unstarted: true, text: '' } : await execute(command, { cwd: clean ? copy.dir : root, env: { ...around.env, ...(clean && copy.env) }, ms: until - t });
     let pass = r.status === 0 && !r.late;
     let text = `$ ${command}\n${r.text}`;
-    if (r.late) text += `\n${r.unstarted ? 'Not started' : 'Stopped'}: the checks took longer than ${minutes(limit)} together. ${long ? 'Something may be waiting forever, such as a server or a watcher.' : `If nothing hangs, run ${label} --long in the background of the shell tool, with a timeout of ${LONG_CHECKS_MS} ms, and wait for it.`}`;
+    if (r.late) text += `\n${r.unstarted ? 'Not started' : 'Stopped'}: the checks took longer than ${minutes(limit)} together${copied > limit / 10 ? `, of which copying the installed packages took ${minutes(copied)}. They stay, so the next time is quicker` : ''}. ${long ? 'Something may be waiting forever, such as a server or a watcher.' : `If nothing hangs, ${slower}.`}`;
     // The copy is gone by the time anyone follows a path in the output.
     if (clean) for (const spelled of [(p) => p, (p) => p.replace(/\\/g, '/'), (p) => p.replace(/\\/g, '\\\\')]) text = text.replaceAll(spelled(copy.dir), spelled(root));
     const rewrote = clean ? list(git(['diff', '--name-only', '-z'], { cwd: copy.dir })) : [];
@@ -571,7 +583,7 @@ function leaveOut(given) {
 /** What decides how the checks run, in the working folder as it is now. */
 function howChecksRun({ root, state }) {
   const files = projectFiles(root).filter((f) => !state.preexisting.includes(f) && !state.oracle?.files[f]);
-  return definitions(files, (f) => { try { return fs.readFileSync(path.join(root, f), 'utf8'); } catch { return ''; } }, state.checks);
+  return definitions(files, (f) => { try { return decode(fs.readFileSync(path.join(root, f))); } catch { return ''; } }, state.checks);
 }
 /** Refuses when the checks no longer run as the user approved, unless the plan announced it. */
 function keepDefinitions(run) {
@@ -593,9 +605,12 @@ function doubts(run, tree) {
   const changes = state.original ? redefined(state.original, howChecksRun(run)) : [];
   const fresh = changes.filter((c) => c.fresh).map((c) => c.text);
   const odd = new Set(surprises(run, files, []).map((c) => c.file));
+  const unseen = hidden((args) => git(args, { cwd: root }).out, [state.base, tree]);
+  const covered = [...unseen.text, ...unseen.dark.filter(isReadable)].sort();
   const extras = (state.extras || []).map((e) => ({ ...e, files: e.files.filter((f) => odd.has(f)) })).filter((e) => e.files.length);
   return [
     ...extras.map((e) => ({ key: sha(`extra\0${e.reason}\0${e.files.join('\0')}`), extra: true, text: `not in the plan: ${e.files.slice(0, 12).join(', ')}${e.files.length > 12 ? ` and ${e.files.length - 12} more` : ''}. Reason given: ${e.reason}` })),
+    ...(covered.length ? [{ key: sha(`covered\0${covered.join('\0')}`), text: `git shows no lines of these in a diff, because of how they are stored or because .gitattributes says so, and they must be opened to be read: ${covered.slice(0, 12).join(', ')}${covered.length > 12 ? ` and ${covered.length - 12} more` : ''}` }] : []),
     ...(fresh.length ? [{ key: sha(`fresh\0${fresh.join('\0')}`), text: `how the checks run, written in this run: ${fresh.join('; ')}` }] : []),
     ...changes.filter((c) => !c.fresh).map((c) => ({ key: sha(`definition\0${c.text}`), text: `how the checks run: ${c.text}` })),
     ...weakened(files.map((c) => ({ ...c, before: text.get(`${state.base}:${c.file}`) ?? null, after: c.status === 'D' ? null : text.get(`${tree}:${c.file}`) ?? '' }))),
@@ -671,13 +686,13 @@ function addedCode(run) {
   const mine = (f) => language(f) && !state.preexisting.includes(f) && !state.oracle?.files[f] && fs.existsSync(path.join(root, f));
   const loose = new Set(untracked(root));
   for (const file of changedFiles(run).filter(mine)) {
-    const text = fs.readFileSync(path.join(root, file), 'utf8');
+    const text = decode(fs.readFileSync(path.join(root, file)));
     if (text.length > 1 << 20) continue;
     const added = new Set();
     const known = state.adopted?.includes(file) && state.firstTree;
     if (loose.has(file) && !known) text.split('\n').forEach((_, i) => added.add(i + 1));
     else {
-      const out = git(['diff', '-U0', '--no-color', '--no-ext-diff', '--ignore-cr-at-eol', known || state.base, '--', `:(literal)${file}`], { cwd: root }).out;
+      const out = git(['diff', '-U0', '--text', ...PLAIN, '--ignore-cr-at-eol', known || state.base, '--', `:(literal)${file}`], { cwd: root }).out;
       for (const [, from, count] of out.matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)) {
         for (let i = 0; i < Number(count ?? 1); i++) added.add(Number(from) + i);
       }
@@ -715,9 +730,9 @@ function cisoReasons(run) {
   const why = [];
   if (state.raised) why.push(`raised during the run: ${state.raised}`);
   if (state.security && !state.security.pass) why.push('the last security test failed');
-  const { files, lines } = readChange((args) => git(args, { cwd: root }).out, state.base, 'HEAD');
+  const { files, lines, dark } = readChange((args) => git(args, { cwd: root }).out, state.base, 'HEAD');
   const locked = (f) => state.oracle && (state.oracle.files[f] || f === oracle.LOCK);
-  const touched = exposure(files.filter((f) => !locked(f)), lines.filter((l) => !locked(l.file)));
+  const touched = exposure(files.filter((f) => !locked(f)), lines.filter((l) => !locked(l.file)), dark);
   if (touched.length) why.push(`the finished code touches ${touched.slice(0, 6).join(', ')}`);
   return why;
 }
@@ -726,12 +741,16 @@ function cisoReasons(run) {
 /** What the staged change adds that must not be in a commit: {file, line, what, sure, hint, id}. */
 function leaks(root) {
   const id = (file, value) => sha(`${file}\0${value}`);
-  const diff = ['diff', '--cached', '--no-renames', '--no-color', '--no-ext-diff'];
+  const diff = ['diff', '--cached', ...PLAIN];
+  const run = (args) => git(args, { cwd: root }).out;
+  const { text: covered, dark } = hidden(run, ['--cached']);
   const found = list(git([...diff, '--name-only', '--diff-filter=A', '-z'], { cwd: root }))
     .flatMap((file) => { const hit = scanPath(file); return hit ? [{ file, ...hit, id: id(file, '') }] : []; });
+  // What nobody can read, nobody can clear without saying why.
+  for (const f of dark.filter(isReadable)) if (!found.some((x) => x.file === f)) found.push({ file: f, what: 'a file that cannot be read as text, so nothing shows what is in it', sure: false, id: id(f, 'dark') });
   let file = '';
   let line = 0;
-  const rows = git(['-c', 'core.quotePath=false', ...diff, '-U0', '--src-prefix=a/', '--dst-prefix=b/'], { cwd: root }).out.split('\n');
+  const rows = `${unpadded(run(['-c', 'core.quotePath=false', ...diff, '-U0', '--src-prefix=a/', '--dst-prefix=b/']))}\n${uncovered(run, covered, ['--cached', '-U0'])}`.split('\n');
   for (let i = 0, inHunk = false; i < rows.length; i++) {
     const row = rows[i];
     const hunk = row.match(/^@@ -\S+ \+(\d+)/);
@@ -1265,10 +1284,10 @@ const commands = {
       state.baseBranch = git(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: root }).out;
       let branch = `fikr/${state.slug}`;
       for (let n = 2; git(['show-ref', '--verify', '-q', `refs/heads/${branch}`], { cwd: root, ok: true }).code === 0; n++) branch = `fikr/${state.slug}-${n}`;
-      git(['checkout', '-q', '-b', branch], { cwd: root });
       state.branch = branch;
-      save(run);
+      save(run); // before the branch is made, so that a command that is killed in between knows where it started
     }
+    if (git(['show-ref', '--verify', '-q', `refs/heads/${state.branch}`], { cwd: root, ok: true }).code !== 0) git(['checkout', '-q', '-b', state.branch], { cwd: root });
     if (state.draft) {
       const files = projectFiles(root);
       const { lock, touched, undo } = oracle.install(root, run.runDir, state.draft.covers, state.checks);
@@ -1551,10 +1570,10 @@ const commands = {
   resume(args) {
     const session = who(args);
     const first = findActive(process.cwd()) || need();
-    if (first.broken === 'unreadable') refuse(BROKEN.unreadable);
+    if (HOPELESS.includes(first.broken)) refuse(BROKEN[first.broken]);
     withLock(first.runDir, () => {
       const run = findActive(process.cwd()) || need();
-      if (run.broken === 'unreadable') refuse(BROKEN.unreadable);
+      if (HOPELESS.includes(run.broken)) refuse(BROKEN[run.broken]);
       const said = userSaid(run, 'resume');
       if (run.broken) {
         Object.assign(run.state, { stage: 'plan', submitted: null, startTree: fingerprint(run.root), check: null, review: null, security: null, mistakes: null });
@@ -1572,6 +1591,7 @@ const commands = {
 
   stop() {
     const first = findActive(process.cwd()) || need();
+    if (first.broken === 'keyless') refuse(BROKEN.keyless);
     userSaid(first, 'stop');
     if (first.broken === 'unreadable') {
       fs.rmSync(path.join(first.root, '.fikr', 'active'), { force: true });

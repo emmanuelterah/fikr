@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { decode } from './diff.mjs';
 import { asksIfTested } from './integrity.mjs';
 import { read } from './lexer.mjs';
 import { ROOT } from './render.mjs';
@@ -316,7 +317,7 @@ export function violations(root, oracle, files, changed) {
   for (const f of changed) {
     const p = path.join(root, f);
     if (oracle.files[f] || f === LOCK || /\.(md|txt|ya?ml)$/i.test(f) || !fs.existsSync(p) || fs.statSync(p).size > 1 << 20) continue;
-    const text = fs.readFileSync(p, 'utf8');
+    const text = decode(fs.readFileSync(p));
     if (oracle.covers.includes(f) && asksIfTested(f, text)) out.push(`${f} asks whether it is being tested. Its answers must be the same for everyone`);
     const seen = borrowTexts(f, text);
     const hit = SETTINGS_ONLY.test(f) ? text.match(BORROWS_PATHS) : seen.code.match(BORROWS) || seen.spoken.match(BORROWS_PATHS) || seen.spoken.match(BORROWS_NAMES);

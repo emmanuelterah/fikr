@@ -89,7 +89,7 @@ export const hollow = (command) => (/^\s*(true|:|exit 0|echo\b[^&|;]*|node -e ["
 
 // --- Tests that prove less than before -----------------------------------------
 const NAMES = {
-  js: /(?<![.\w])(?:it|test|specify)(?:\.(?!skip|todo|only)\w+)*\s*\(\s*(["'`])((?:\\.|(?!\1).)*)\1|(?<![.\w])(?:it|test|specify)\.(?:skip|todo|only)\s*\(\s*(["'`])((?:\\.|(?!\3).)*)\3/g,
+  js: /(?<![.\w])(?:it|test|specify)(?:\.(?!skip|todo|only)\w+)*\s*\(\s*(["'`])((?:\\.|(?!\1)[^\\\n])*)\1|(?<![.\w])(?:it|test|specify)\.(?:skip|todo|only)\s*\(\s*(["'`])((?:\\.|(?!\3)[^\\\n])*)\3/g,
   py: /^[ \t]*(?:async\s+)?def\s+(test_\w*)/gm, go: /^func\s+((?!TestMain\b)(?:Test|Fuzz)\w+)/gm, rs: /#\[(?:\w+::)*test\b[^\]]*\](?:\s*#\[[^\]]*\])*\s*(?:pub\s+)?(?:async\s+)?fn\s+(\w+)/g,
   java: /@(?:Test|ParameterizedTest|RepeatedTest)\b[^{;]*?\bvoid\s+(\w+)/g, kt: /@(?:Test|ParameterizedTest)\b[^{;=]*?\bfun\s+(`[^`]+`|\w+)/g, cs: /\[(?:Fact|Theory|Test|TestCase|TestMethod)\b[^{;]*?\b(?:void|Task)\s+(\w+)/g,
   php: /\bfunction\s+(test\w+)|#\[Test\][^{;]*?\bfunction\s+(\w+)/g, rb: /^[ \t]*(?:it|test|specify)\s+(["'])(.*?)\1|^[ \t]*def\s+(test_\w+)/gm, dart: /(?<![.\w])test(?:Widgets)?\s*\(\s*(["'])(.*?)\1/g,

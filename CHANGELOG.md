@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.1
+
+An audit got past several gates of 0.8.0. Each is closed for its whole family, with tests in `tests/families.test.mjs`.
+
+### Closed
+- The lead could steer a reviewer or the CISO with a message after the start, with a session of its own (`claude --agent fikr:reviewer`), or by choosing a weaker model. A verdict now counts only from an agent that the lead started once, with the run folder alone, and that nobody spoke to afterwards. This needs what Claude Code tells its hooks, so it holds there only.
+- Files that git calls binary were never read: UTF-16, as Windows PowerShell 5 writes it, files with a zero byte, and those marked in `.gitattributes`. Secrets in them were committed, and risky code in them did not call the CISO. They are now read like any other. What cannot be read at all counts as risky, and the reviewer is told which files a diff does not show.
+- A command that took the hook longer than ten seconds to judge was let through. The hook now says no after five.
+- With `FIKR_KEY_DIR` set to a folder without a key, a script could approve and finish a run. A sealed run without its key is now refused.
+- New tools of Claude Code were not seen by the hook until somebody added their name. It now sees every tool except those known to only look.
+- `git "push"`, `git \` with `push` on the next line, a command in a variable, and an alias given with `-c` are read as what they are.
+
+### Changed
+- The limit of the checks counts from the start of the command, copying of packages included. A check that was stopped or killed keeps the packages it had copied.
+- An approval that is killed halfway no longer makes a second branch, and keeps the branch that the run started from.
+- Rust's `// SAFETY:` comments are allowed.
+- The workflow for GitHub downloads exact versions and compares their checksums.
+- Runs that were open before the update: type `/fikr:resume` once.
+
 ## 0.8.0
 
 ### Closed

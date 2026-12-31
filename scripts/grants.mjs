@@ -30,6 +30,44 @@ export function take(root, id, kind) {
   return what;
 }
 
+// --- The judges ---------------------------------------------------------------
+// A verdict counts only from an agent that was started once, by a message which the hook saw and found neutral, and that
+// nobody spoke to afterwards. Claude Code tells the hook about every start, also when a message wakes an agent that had
+// finished, and always with the same number. So it does not matter which tool started or woke it.
+const JUDGES = 'judges';
+const MINUTE = 60 * 1000;
+const spot = (root, name) => path.join(root, '.fikr', JUDGES, name.replace(/[^\w.-]/g, '_').slice(0, 120));
+const put = (root, id, name, what) => { const file = spot(root, name); fs.mkdirSync(path.dirname(file), { recursive: true }); const when = Date.now(); fs.writeFileSync(file, [what, when, mark(id, name, what, when)].join('\n')); };
+/** What the hook noted under a name, as {what, when}, or null when there is nothing or it is not from the hook. */
+function noted(root, id, name) {
+  const [what, when, given] = (quietly(() => fs.readFileSync(spot(root, name), 'utf8')) || '').split('\n');
+  return given && given === mark(id, name, what, when) ? { what, when: Number(when) } : null;
+}
+/** Notes that a judge may be started, after its message was found neutral. `call` tells two starts apart, and `name` is what it will be called. */
+export function invite(root, id, role, call, name) {
+  put(root, id, `invited-${call}`, role);
+  if (name) put(root, id, `named-${name}`, role);
+}
+/** Notes that a judge started. Only the first start on an invitation makes a verdict of it count. */
+export function started(root, id, role, agent) {
+  if (fs.existsSync(spot(root, `agent-${agent}`))) { put(root, id, `agent-${agent}`, 'woken again'); return; }
+  const open = (quietly(() => fs.readdirSync(path.join(root, '.fikr', JUDGES))) || []).filter((f) => f.startsWith('invited-') && noted(root, id, f)?.what === role && Date.now() - noted(root, id, f).when < 15 * MINUTE);
+  // Taking the invitation away succeeds for one start only, also when two happen at the same moment.
+  const mine = open.find((f) => quietly(() => { fs.unlinkSync(spot(root, f)); return true; }));
+  put(root, id, `agent-${agent}`, mine ? 'fair' : 'not invited');
+}
+/** Why a verdict of this agent does not count, or null when it does. */
+export function unfair(root, id, agent) {
+  const what = agent ? noted(root, id, `agent-${agent}`)?.what : 'no agent';
+  return what === 'fair' ? null : {
+    'no agent': 'this session was started as a judge by itself, so nothing shows what it was told',
+    'woken again': 'it had finished, and a message woke it again',
+    'not invited': 'it was not started with the Agent tool and the run folder alone, so nothing shows what it was told',
+  }[what] || 'the hook did not see how it was started';
+}
+/** Whether somebody means a judge, by its number or by the name it was started with. */
+export const isJudge = (root, id, who) => Boolean(who && (noted(root, id, `agent-${who}`) || noted(root, id, `named-${who}`)));
+
 const NOTE = 'hook';
 /** Notes that the hook watches this run. Once that is known, a missing grant means that nobody allowed the step. */
 export function noteHook(root, id, harness) {

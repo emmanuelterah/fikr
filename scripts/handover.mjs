@@ -11,7 +11,7 @@ const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
  * The files of a finished change in the order in which a person should read them, as lines with the reasons. `change` is what
  * readChange returns, and `map` the map of the project or null.
  */
-export function readFirst({ files, lines }, state, map) {
+export function readFirst({ files, lines, dark = [] }, state, map) {
   const lock = (f) => state.oracle?.files[f];
   const of = new Map(files.map((f) => [f, []]));
   for (const l of lines) of.get(l.file)?.push(l);
@@ -21,7 +21,7 @@ export function readFirst({ files, lines }, state, map) {
     let weight = 0;
     const add = (points, text) => { weight += points; why.push(text); };
     const mine = of.get(file) || [];
-    const touches = isTestFile(file) ? [] : exposure([file], mine).map((r) => r.replace(/ \([^()]*\)$/, '')).filter((r) => !/^(work that waits|settings, data or code)/.test(r));
+    const touches = isTestFile(file) ? [] : exposure([file], mine, dark).map((r) => r.replace(/ \([^()]*\)$/, '')).filter((r) => !/^(work that waits|settings, data or code)/.test(r));
     if (touches.length) add(3 + touches.length, `touches ${touches.slice(0, 3).join(', ')}`);
     const asked = doubts.filter((d) => d.text.split(/[\s,:;]+/).includes(file)).map((d) => d.id);
     if (asked.length) add(4, `the script had a question about it (${asked.join(', ')})`);

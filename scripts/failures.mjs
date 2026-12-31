@@ -17,7 +17,7 @@ const READERS = {
     read(text) {
       const told = sum(text, /^(?:#|\u2139) fail (\d+)$/gm) + sum(text, /^(?:#|\u2139) cancelled (\d+)$/gm);
       if (/^TAP version/m.test(text)) {
-        const found = all(text, /^ *not ok \d+ - (.*)\n *---\n((?: +.*\n)*?) *\.\.\.$/gm)
+        const found = all(text, /^ *not ok \d+ - (.*)\n *---\n((?: .*\n)*?) *\.\.\.$/gm)
           .map(([, name, about]) => ({ name, about })).filter((t) => !/^ *type: 'suite'$/m.test(t.about));
         if (found.length !== told) return null;
         const own = found.filter((t) => !/^ *failureType: 'subtestsFailed'$/m.test(t.about));

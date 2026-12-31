@@ -9,11 +9,11 @@ You need git and Node.js 18.15 or later on your PATH. On Windows, install Git fo
 **Claude Code.** Inside Claude Code, in any project:
 
 ```
-/plugin marketplace add C:/Users/Moses/Desktop/Portfolio-Ideas/Fikr
+/plugin marketplace add emmanuelterah/fikr
 /plugin install fikr@fikr-local
 ```
 
-The first line takes the path of this folder. After an update of Fikr, run `/reload-plugins`.
+To work on Fikr itself, give the first line the path of your own copy of this folder. After an update of Fikr, run `/reload-plugins`.
 
 Choose the user scope to have it in every project.
 
@@ -168,9 +168,11 @@ Coding agents have changed tests to get a pass, switched off monitoring, wiped d
 
 Tried on 237 commits that change tests in six open-source projects, the list had something to say about 32%, with two entries each. The lock would have stopped 7 of 316 commits, and each did change a tool's settings. With a plan that names every source file, 13% of 1,177 commits would still have been asked about another file, mostly `package.json`, server workflows, new documents and deployment settings. A good plan names those too.
 
+**A judge is on its own.** A verdict counts only from a reviewer or CISO that the lead started once, with the run folder and nothing else. When somebody speaks to it afterwards, wakes it again, starts it in another way or chooses another model for it, its verdict is refused and a new one has to look. This needs what Claude Code tells its hooks about every start of an agent, so in the other tools it rests on instructions.
+
 Two of these rest on more than patterns. Your approval and the verdicts need a note from the hook, which sees who asks, and the script refuses without one. So it does not matter how a command was spelled or hidden. What you type counts only in a session where somebody sits: not in one started with `claude -p` or from the shell of another session, since an agent can start those, and not from a timer. In the other tools, a nested session is only recognized when the command says openly what it types.
 
-The rest works by patterns, and all of it runs on the same computer and under the same account as the agent. It stops mistakes, shortcuts and quiet cheating. An agent that sets out to break it, with a script that reads the key in your home folder, still could. So give agents no passwords for real systems, and keep backups that they cannot reach.
+The rest works by patterns, and all of it runs on the same computer and under the same account as the agent. It stops mistakes, shortcuts and quiet cheating. An agent that sets out to break it, with a script that reads the key in your home folder or brings a key of its own, still could. So give agents no passwords for real systems, and keep backups that they cannot reach.
 
 ## Where the checks run
 
@@ -195,7 +197,7 @@ A test is code that an agent may have written a minute ago, and it runs without 
 
 It is not a sandbox. A check can still use the network, read your files, and talk to Docker. For a real wall, let the operating system build one: Claude Code's [sandbox](https://code.claude.com/docs/en/sandboxing) also holds the checks, since they are commands that it runs. It works on macOS, Linux and WSL2, not on Windows itself.
 
-All checks together get 9 minutes, since a shell call ends after 10. For slower projects, the agent runs them in the background with `--long`, which allows 90 minutes.
+All checks together get 9 minutes, since a shell call ends after 10. That includes the time to copy your packages. A check that is stopped keeps what it has copied, so the next one goes on from there. For slower projects, the agent runs them in the background with `--long`, which allows 90 minutes.
 
 What this does not catch: a package that is installed on your computer but not listed in the project. Yarn's Plug'n'Play and compiled Python packages in editable mode may need the last exception.
 
@@ -251,7 +253,7 @@ A script and a hook enforce these, so they do not depend on the model rememberin
 - Claude cannot approve, resume or stop a run, or say that a change is yours. Only you can, by typing it.
 - When you go step by step, the edit tools are blocked between two tasks, and nothing can be checked or committed until you type `/fikr:resume`.
 - Tools of MCP servers meet the same gates as the shell and the edit tools. One that would change something outside the project, such as merging on GitHub or deploying, asks you first, and is refused where you would not see the question. The hook hears only the name of such a tool, so it judges by the words in it. Tools that drive a browser are not held back.
-- Every run needs a pass from the reviewer, and from the CISO when the change is risky. Only they can record it, only when no task is open, only after writing down what proves each task or which attacks they tried, and what they could not check. The lead gives them the run folder and may not tell them what to find. In Claude Code, one that wants to end without a verdict is sent back once. Any code change or skipped task afterwards makes it out of date.
+- Every run needs a pass from the reviewer, and from the CISO when the change is risky. Only they can record it, only when no task is open, only after writing down what proves each task or which attacks they tried, and what they could not check. The lead gives them the run folder and may not tell them what to find, at the start or later. In Claude Code, one that wants to end without a verdict is sent back once. Any code change or skipped task afterwards makes it out of date.
 - A Lean spec you approved, its tests and the way they run cannot change without your approval.
 - The reviewer, the CISO and the other read-only agents cannot use the edit tools on project files. If they change one through the shell, their verdict does not count, because the code is no longer the code that was checked. For the CISO, commands that name a target outside your machine are blocked. The hook cannot see inside a script the CISO writes; there it relies on its instructions.
 - Pushing, merging, reverting, rebasing, hard resets, leaving the branch, direct commits, and pull requests or releases on GitHub and GitLab are blocked during a run.
@@ -264,7 +266,7 @@ A script and a hook enforce these, so they do not depend on the model rememberin
 
 ### Secrets
 
-Before each commit, a script reads every added line and the name of every new file. It never prints the value, only where it is and what it looks like.
+Before each commit, a script reads every added line and the name of every new file, also in files that git calls binary although they hold text, such as UTF-16. It never prints the value, only where it is and what it looks like. Pictures, archives and programs are judged by name only.
 
 - **Certain ones** cannot be committed at all: a live Stripe key, a GitHub token, a private key. Their format can be nothing else.
 - **Likely ones** can turn out to be harmless: a password-like value, a test key, anything in a test file. The agent can clear one with a reason, Claude Code asks you first unless you turned its questions off, and the reviewer and the final report show it again.
@@ -279,7 +281,7 @@ The plan rates the change low or high risk and says why, and you approve that wi
 
 A low rating is checked. When the work is committed, the script reads every changed file and line:
 
-- **Files.** Text, styles, images, translations and tests are harmless. Source code is read line by line. Any other kind of file, such as `firestore.rules`, `vercel.json` or a `Makefile`, calls him, because the script cannot judge it.
+- **Files.** Text, styles, images, translations and tests are harmless. Source code is read line by line. Any other kind of file, such as `firestore.rules`, `vercel.json` or a `Makefile`, calls him, because the script cannot judge it. So does source code that cannot be read as text.
 - **Lines.** Comments, indentation and the text a page shows do not count. What is left calls him when it touches login, access, secrets, user input, routes, commands, files, databases, outside services, AI models, redirects, raw HTML, payments, personal data, or a safeguard such as a sanitizer or a blocklist.
 
 It would rather call him too often than too rarely. Tried on 468 commits from five open-source web projects, it called him for 90% of those that mention security, for about 85% of features and refactorings, and for 20% of documentation and 14% of styling changes. It judges by patterns, so it can miss something: a low rating still needs your eye. The reviewer, Claude or you can also call him in at any time. Nobody can send him away without a new plan that you approve. `/fikr:security` always uses him.
@@ -291,7 +293,7 @@ How much of this the hook can enforce depends on the tool:
 | Checks, review and security needed to commit and finish | Yes | Yes | Yes | Yes |
 | Files changed before approval are caught | Yes | Yes | Yes | When the plan is submitted |
 | Only you can approve | Yes | Yes | Yes | By instruction |
-| Only the right agent can give a verdict | Yes, with OpenCode's agent inferred | Any separate agent | By instruction | By instruction |
+| Only the right agent can give a verdict, and in Claude Code only one that nobody steered | Yes, with OpenCode's agent inferred | Any separate agent | By instruction | By instruction |
 | Pushes and risky git commands blocked | Yes | Yes | Yes | By instruction |
 | Tools of MCP servers meet the same gates | Yes, in Claude Code | No | No | No |
 | The run waits after each task when you go step by step | Yes | Yes | Yes | By instruction |
@@ -305,7 +307,7 @@ How much of this the hook can enforce depends on the tool:
 
 The first row and the ones about changed checks, quotes and the map live in the script, so they hold wherever the commands run. When the hook is not running, for example because Codex has not been told to trust it, Fikr says so when it shows you the plan. In OpenCode the hook infers the calling agent from the latest message in that session; it stops mix-ups, but it is not an authenticated identity. Cursor does not reliably say which agent is calling, so its verdict restriction is only by instruction.
 
-If the hook cannot start at all, for example because Node.js is missing, Claude Code lets the command through. An approval or a verdict then still fails, because the note of the hook is missing, once the hook was seen in that run. From version 2.1.295 on, `"onFailure": "block"` in `hooks/hooks.json` changes that. It is off, because it would then block every command in every project.
+The hook decides within five seconds, and refuses during a run what it could not judge in that time. If it cannot start at all, for example because Node.js is missing or the computer is very slow, Claude Code lets the command through. An approval or a verdict then still fails, because the note of the hook is missing, once the hook was seen in that run. From version 2.1.295 on, `"onFailure": "block"` in `hooks/hooks.json` changes that. It is off, because it would then block every command in every project.
 
 This guards against mistakes. It is not a security sandbox: shell commands are matched by pattern, so keep Claude Code's own permissions on. In Claude Code, the hook skips the permission prompt only for Fikr's own bookkeeping commands, for the checks you approved with the plan, and for searches and public pages of the research agents. Everything else follows your permission mode. For a build with few interruptions, use auto mode or "accept edits". In both, Claude Code still asks you what only you can decide.
 
@@ -326,7 +328,7 @@ node evals/run.mjs --go                 all of them
 
 You see how many defects each found, how often it refused work that was right, and what it cost. It uses your account, 100 sessions for everything and 32 for the hard ones. The results, with every word of the judges, are kept in `evals/results/`. Run it after you change `agents/reviewer.md` or `agents/ciso.md`, or when a new model comes out. So few cases show large differences, not small ones, so the range is printed along with each number. And read why a judge refused work that was meant to be right: it may have found a real fault in the case.
 
-Measured on 31 December 2026 with Claude Opus 5.6, one time each. Plain Claude Code found all 25 defects. Fikr found them too, but once its CISO ended without recording a verdict, which is why the hook now sends a judge back that does. Fikr refused 3 of the 25 right versions, plain Claude Code none. All three refusals pointed to real faults in the cases, among them a hole in a file check that lets a request reach a network share on Windows. A review by Fikr cost about 27 cents and took about a minute, against 14 cents and 17 seconds. So do not use Fikr because its reviewers would find more bugs than a plain review with the same plan in hand. What it adds is that the review always happens, on exactly the code that is committed, by an agent that nobody steers, and that you approved what was built.
+Measured on 31 December 2026 with Fikr 0.8.0 and Claude Opus 5.6, one time each. Plain Claude Code found all 25 defects. Fikr found them too, but once its CISO ended without recording a verdict, which is why the hook now sends a judge back that does. Fikr refused 3 of the 25 right versions, plain Claude Code none. All three refusals pointed to real faults in the cases, among them a hole in a file check that lets a request reach a network share on Windows. A review by Fikr cost about 27 cents and took about a minute, against 14 cents and 17 seconds. So do not use Fikr because its reviewers would find more bugs than a plain review with the same plan in hand. What it adds is that the review always happens, on exactly the code that is committed, by an agent that nobody steers, and that you approved what was built.
 
 The other numbers in this file were measured before, with scripts that are not in this folder.
 
@@ -359,7 +361,8 @@ Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `no
 | The code standards | `reference/standards.md`, and `scripts/standards.mjs`, `scripts/comments.mjs` and `scripts/lexer.mjs` for the checked part |
 | What counts as sensitive | `scripts/risk.mjs` |
 | Which mistakes are planted, and what a spec may not contain | `scripts/oracle.mjs` |
-| Blocked commands | `scripts/guard.mjs` |
+| Blocked commands | `scripts/gate.mjs` |
+| Which files are read as text although git calls them binary | `scripts/diff.mjs` |
 | Commands that cannot be undone | `scripts/danger.mjs` |
 | What belongs to a check, and what counts as a weakened test | `scripts/integrity.mjs` |
 | Which files a plan covers, and which kinds are often private | `scripts/scope.mjs` |
@@ -371,6 +374,6 @@ Everything about a run is in `.fikr/runs/<run>/` in your project: `plan.md`, `no
 | The planted defects | `evals/cases.mjs` |
 | What counts as a secret | `scripts/secrets.mjs` |
 | Retry limits, check detection | `scripts/fikr.mjs` |
-| Support for a tool | `install.mjs`, and the top of `scripts/guard.mjs` |
+| Support for a tool | `install.mjs`, and the top of `scripts/gate.mjs` |
 
 After an edit, run `node --test` in this folder, and `npm install` once and then `npm run lint`. The workflow in `.github/` does both on GitHub, on Windows, macOS and Linux, and also what your computer may skip: Lean, gitleaks, and the gates inside the real Claude Code with a stand-in for the model. Then run `/reload-plugins` in Claude Code, and `node install.mjs` for the other tools.

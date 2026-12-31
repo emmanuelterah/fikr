@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CASES as EASY } from './cases.mjs';
 import { HARD } from './hard.mjs';
 import { findings } from '../scripts/lib.mjs';
@@ -81,6 +81,9 @@ Lint: none, the project has no linter
   write(work);
   tool('check');
   tool('commit', '--message', c.plan.title, '--task', 'T1');
+  // Here the judge is the session itself, which a real run refuses, since nothing would show what it was told. The mark needs the key.
+  call(process.execPath, ['--input-type=module', '-e', `import fs from 'node:fs'; import { sealed } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'scripts', 'lib.mjs')).href)};
+    const file = ${JSON.stringify(path.join(run, 'state.json'))}; fs.writeFileSync(file, sealed({ ...JSON.parse(fs.readFileSync(file, 'utf8')), solo: true }));`]);
   return { dir, env, run };
 }
 

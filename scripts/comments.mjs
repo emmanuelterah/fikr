@@ -4,7 +4,7 @@ import { comments } from './lexer.mjs';
 export { comments };
 
 const DOC = { js: /^\/\*\*(?!\/)/, java: /^\/\*\*(?!\/)/, kt: /^\/\*\*(?!\/)/, php: /^\/\*\*(?!\/)/, cs: /^(\/\/\/|\/\*\*(?!\/))/, rs: /^(\/\/\/|\/\/!|\/\*\*(?!\/))/, dart: /^(\/\/\/|\/\*\*(?!\/))/ };
-const DIRECTIVE = /standards-ok:|copyright|SPDX-|licen[sc]e|^#!|^#.*coding[:=]|^#\s*(type|fmt|isort|pragma|mypy|cython|frozen_string_literal|typed|encoding|warn_indent)\b\s*:|^#\s*(noqa|ruff|pylint|pyright|rubocop)\b|^\/\/go:|^\/\/\s*(\+build|nolint|ignore(_for_file)?:|Code generated)|^\/\/\/?\s*<reference|@ts-|eslint|prettier-ignore|biome-ignore|oxlint|istanbul ignore|c8 ignore|v8 ignore|webpack\w+:|@vite-ignore|[@#]__PURE__|@jsx|phpcs:|@phpstan|@psalm|@var\b/i;
+const DIRECTIVE = /standards-ok:|copyright|SPDX-|licen[sc]e|^#!|^#.*coding[:=]|^#\s*(type|fmt|isort|pragma|mypy|cython|frozen_string_literal|typed|encoding|warn_indent)\b\s*:|^#\s*(noqa|ruff|pylint|pyright|rubocop)\b|^\/\/go:|^\/\/\s*SAFETY:|^\/\/\s*(\+build|nolint|ignore(_for_file)?:|Code generated)|^\/\/\/?\s*<reference|@ts-|eslint|prettier-ignore|biome-ignore|oxlint|istanbul ignore|c8 ignore|v8 ignore|webpack\w+:|@vite-ignore|[@#]__PURE__|@jsx|phpcs:|@phpstan|@psalm|@var\b/i;
 
 /** Joins neighbouring line comments, so that a block written as several lines is judged as one. */
 function group(list) {

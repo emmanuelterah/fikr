@@ -91,7 +91,7 @@ const PUBLIC = {
     new RegExp(String.raw`^[ \t]*export\s+default\s+(?:async\s*)?()(?=(?:${ANGLES}\s*)?\([^()]*(?:\([^()]*\)[^()]*)*\)\s*(?::[^={]*)?=>|[\w$]+\s*=>)`, 'gm'),
   ],
   go: [/^func\s+(?:\(\s*(?:\w+\s+)?\*?\s*[A-Z]\w*(?:\[[^\]]*\])?\s*\)\s*)?([A-Z]\w*)/gm, /^type\s+([A-Z]\w*)/gm],
-  rs: [/^[ \t]*pub\s+(?:(?:async|const|unsafe|default|extern\s*(?:"[^"]*")?)\s+)*(?:fn|struct|enum|trait|union)\s+(\w+)/gm],
+  rs: [/^[ \t]*pub\s+(?:(?:async|const|unsafe|default|extern(?:\s*"[^"]*")?)\s+)*(?:fn|struct|enum|trait|union)\s+(\w+)/gm],
   java: [
     /\bpublic\s+(?:(?:static|final|abstract|sealed|non-sealed|strictfp)\s+)*(?:class|@?interface|enum|record)\s+(\w+)/g,
     new RegExp(String.raw`\bpublic\s+(?:(?:static|final|abstract|synchronized|native|default|strictfp)\b\s*)*(?:${ANGLES}\s*)?(?:${TYPE}\s+)?(\w+)\s*\(`, 'g'),

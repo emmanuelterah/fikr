@@ -27,7 +27,8 @@ const LEAD = /^\s*(?:(?:sudo|do|then|else|time|command|exec|nohup|xargs(?:\s+-\S
 const SHELL = new RegExp(String.raw`(?:^|[\s/\\])(?:sh|bash|zsh|dash|cmd|powershell|pwsh|eval|wsl|ssh)(?:\.exe)?["']?\s[^"']*(${TEXT})`, 'i');
 /** The commands on a line, also those handed to another shell. Text in quotes stays in one piece. What goes into a file is no command. */
 function commands(cmd) {
-  const lines = cmd.replace(/^(.*\b(?:cat|tee)\b.*<<-?\s*["']?(\w+)["']?.*)\n[\s\S]*?\n[ \t]*\2[ \t]*$/gm, '$1');
+  // A line that goes on below is one line: with a backslash in a Unix shell, and with a backtick in PowerShell.
+  const lines = cmd.replace(/[\\`]\r?\n/g, ' ').replace(/^(.*\b(?:cat|tee)\b.*<<-?\s*["']?(\w+)["']?.*)\n[\s\S]*?\n[ \t]*\2[ \t]*$/gm, '$1');
   return (lines.match(new RegExp(String.raw`(?:${TEXT}|[^"';&|()\n${'`'}]|(?<=>)[&|]|&(?=>))+|["']`, 'g')) || []).flatMap((given) => {
     const part = given.replace(LEAD, '');
     const inner = !READS.test(part) && part.match(SHELL);
@@ -35,7 +36,7 @@ function commands(cmd) {
   }).filter((p) => p.trim());
 }
 /** A command without its texts: a message or a pattern in quotes does nothing. The name of a program may be in quotes too. */
-const bare = (part) => part.replace(new RegExp(TEXT, 'g'), (text, at) => (at === 0 || !/\s/.test(text) ? text : `${text[0]}${text[0]}`));
+const bare = (part) => part.replace(new RegExp(TEXT, 'g'), (text, at) => (at === 0 ? text : /\s/.test(text) ? `${text[0]}${text[0]}` : text.slice(1, -1)));
 /** A command line in which only what would run is left, one command on each line. */
 export const unquoted = (cmd) => commands(cmd).map(bare).join('\n');
 /** Splits a command into words and removes their quotes. */
@@ -72,7 +73,7 @@ function removal(segment, { cwd, root, keep }) {
 
 const WRITES = /^["']?(?:[^\s"']*[\\/])?(?:(?:rm|mv|cp|ln|install|rsync|truncate|chmod|touch|del|move|copy|ren|unlink|shred|tee|(?:set|add|clear)-content|out-file|(?:remove|move|copy|new|rename)-item)(?![\w-])|sed\s+(?:-\S+\s+)*(?:-\w*i|--in-place)|perl\s+(?:-\S+\s+)*-\w*i|(?:node|bun|deno|python[\d.]*|py|ruby|perl|php)(?:\.exe)?["']?\s+(?:-\w+\s+)*(?:-(?:e|c|r|p|-eval)\b|-\s*<<|<<))|^find\b.*\s-(?:delete|exec)\b/i;
 /** Puts in the values of variables that the command line sets itself: R=folder; echo x > $R/file. */
-function expanded(cmd) {
+export function expanded(cmd) {
   const values = new Map();
   const put = (text) => text.replace(/\$(?:\{(\w+)\}|(\w+))/g, (all, a, b) => values.get(a ?? b) ?? all);
   for (const [, name, value] of cmd.matchAll(/(?:^|[;&|\n(]|\bexport\s)\s*\$?([A-Za-z_]\w*) ?= ?("[^"\n]*"|'[^'\n]*'|[^\s;&|"']+)/g)) values.set(name, put(value.replace(/^["']|["']$/g, '')));
