@@ -6,10 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { exposure, readChange } from '../scripts/risk.mjs';
 import { hint, scanLine, scanPath } from '../scripts/secrets.mjs';
-import { FIKR, GUARD, INSTALL, project, scripts, slash, temp } from './project.mjs';
+import { FIKR, GUARD, INSTALL, project, slash, temp } from './project.mjs';
 import { findings } from '../scripts/lib.mjs';
 
 test('a full run: every gate holds, then finish writes the report', () => {
@@ -203,9 +202,10 @@ test('two commands at once keep each other\'s changes to the run state', async (
   p.write('a.txt', '1');
   p.ok('check');
   p.ok('commit', '--message', 'one', '--task', 'T1');
-  p.write(path.join(p.run, 'review.md'), '# Round 1\nNothing found.\n');
-  p.write(path.join(p.run, 'security.md'), 'Held.\n');
+  p.write(path.join(p.run, 'review.md'), `# Round 1\n${p.shows('review')}`);
+  p.write(path.join(p.run, 'security.md'), `${p.shows('security')}Held.\n`);
   const go = ([cmd, word, why]) => new Promise((resolve, reject) => {
+    p.ask(cmd, word);
     const child = spawn(process.execPath, [FIKR, cmd, word, why], { cwd: p.dir, env: process.env });
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -301,16 +301,18 @@ for (const [tool, shape] of Object.entries(shapes)) {
     const says = (t) => { said = t; if (shape.prompt) hook(shape.prompt(t)); };
     const shell = (c, role) => hook(shape.shell(c, role, said));
 
+    p.unasked = true;
     p.ok('start', 'fix', 'x', '--harness', tool);
-    assert.equal(hook(shape.edit(path.join(p.dir, 'a.txt'))), true);
-    assert.equal(hook(shape.edit(path.join(p.dir, p.run, 'plan.md'))), false);
     p.plan();
     assert.match(p.ok('submit'), /hook did not run/);
+    assert.equal(hook(shape.edit(path.join(p.dir, 'a.txt'))), true);
+    assert.equal(hook(shape.edit(path.join(p.dir, p.run, 'plan.md'))), false);
     assert.equal(shell(`${me} submit`), false);
     assert.doesNotMatch(p.ok('submit'), /hook did not run/);
 
     says('looks good, what does fikr-approve do?');
     assert.equal(shell(`${me} approve --harness ${tool}`), true);
+    p.no(/did not see them do it/, 'approve', '--harness', tool); // and the script agrees, in whatever words the command came
     says(`${shape.approve} go ahead`);
     assert.equal(shell(`${me} approve --harness ${tool}`), false);
     p.ok('approve', '--harness', tool);
@@ -521,7 +523,9 @@ test('calling the CISO in while a slow command runs is not forgotten', () => {
   const p = project();
   p.write('check.cjs', `require('child_process').execFileSync('node', [${JSON.stringify(slash(FIKR))}, 'raise', 'seen during the checks'], { cwd: ${JSON.stringify(p.dir)} });`);
   p.git('add', '-A'); p.git('commit', '-q', '-m', 'check');
-  p.begin(1, LOW);
+  p.ok('start', 'fix', 'x', '--session', 's1');
+  p.ok('pass-env', 'FIKR_KEY_DIR'); // a check does not get this by itself
+  p.plan(1, LOW); p.ok('submit'); p.ok('approve', '--session', 's1');
   p.write('notes.md', 'x');
   p.ok('check');
   assert.match(p.ok('status'), /CISO: raised during the run: seen during the checks/);
@@ -543,7 +547,7 @@ test('two verdicts recorded at the same moment are both kept', async () => {
     child.on('close', () => done(out));
   });
   for (let i = 0; i < 20; i++) {
-    p.report('review', 'pass'); p.report('security', 'pass');
+    for (const key of ['review', 'security']) { p.report(key, 'pass'); p.ask(key, 'pass'); }
     const said = await Promise.all([later('review', 'pass', `r${i}`), later('security', 'pass', `s${i}`)]);
     const { review, security } = JSON.parse(p.read(path.join(p.run, 'state.json')));
     assert.deepEqual([review?.summary, security?.summary], [`r${i}`, `s${i}`], said.join('\n'));
@@ -782,8 +786,14 @@ test('a verdict needs its findings on file, written in this round', () => {
   p.ok('review', 'fail', 'one bug');
   p.no(/still the one from the last review/, 'review', 'fail', 'one bug');
   write('review', '### B1: Paid twice\nStatus: rejected\nThe caller holds a lock.\n');
+  p.no(/for each task what proves that it is done[\s\S]*T1 {2}Task 1/, 'review', 'pass', 'the finding was wrong');
+  write('review', 'T1: its test fails without the change\n### B1: Paid twice\nStatus: rejected\nThe caller holds a lock.\n');
+  p.no(/"## Not verified"/, 'review', 'pass', 'the finding was wrong');
+  write('review', `${p.shows('review')}### B1: Paid twice\nStatus: rejected\nThe caller holds a lock.\n`);
   p.ok('review', 'pass', 'the finding was wrong');
-  write('security', '### S1: Old weakness outside this change\nStatus: open\n');
+  write('security', 'Nothing found.\n');
+  p.no(/"## Attacks"[\s\S]*"## Not tested"/, 'security', 'pass', 'held');
+  write('security', `${p.shows('security')}### S1: Old weakness outside this change\nStatus: open\n`);
   p.ok('security', 'pass', 'held'); // reported, but it does not fail this change
 });
 
@@ -795,7 +805,7 @@ test('a failed review survives the session: its findings come next, not another 
   p.ok('check');
   p.ok('commit', '--message', 'feat: pay', '--task', 'T1');
   p.write(path.join(p.run, 'review.md'), '### B1: Refund is paid twice\nStatus: open\n### B2: Total ignores tax\nStatus: open\n');
-  p.write(path.join(p.run, 'security.md'), 'Held.\n');
+  p.write(path.join(p.run, 'security.md'), `${p.shows('security')}Held.\n`);
   p.ok('review', 'fail', 'two bugs');
   p.ok('security', 'pass', 'held');
 
@@ -810,8 +820,8 @@ test('a failed review survives the session: its findings come next, not another 
   assert.match(p.ok('commit', '--message', 'fix: pay a refund once'), /Next: The code changed since the last verdict failed[\s\S]*B2: Total ignores tax/);
   assert.match(p.ok('resume', '--session', 's3'), /out of date, the last one was a fail \(two bugs\)[\s\S]*Commits since then:\n {2}\w+ fix: pay a refund once\nNext: The code changed/);
 
-  p.write(path.join(p.run, 'review.md'), '### B1: Refund is paid twice\nStatus: fixed\n### B2: Total ignores tax\nStatus: fixed\n## Worth knowing\nNone.\n');
-  p.write(path.join(p.run, 'security.md'), 'Held again.\n');
+  p.write(path.join(p.run, 'review.md'), `${p.shows('review')}### B1: Refund is paid twice\nStatus: fixed\n### B2: Total ignores tax\nStatus: fixed\n## Worth knowing\nNone.\n`);
+  p.write(path.join(p.run, 'security.md'), `${p.shows('security')}Held again.\n`);
   p.ok('review', 'pass', 'both fixed');
   p.ok('security', 'pass', 'held');
   assert.doesNotMatch(p.ok('status'), /Open findings|Fix the open/);

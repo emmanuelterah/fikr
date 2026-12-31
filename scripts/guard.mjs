@@ -6,11 +6,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { danger, sameOrAbove, unquoted, writesTo } from './danger.mjs';
+import { USER_VERBS, allowed, give, noteHook, revoke } from './grants.mjs';
 import { BROKEN, REPORTS, findActive, nextStep, seal } from './lib.mjs';
+import { mcpTool } from './mcp.mjs';
 import { ROOT, names } from './render.mjs';
 import { notPublic } from './research.mjs';
 import { covering, isWritten } from './scope.mjs';
 import { hint, scanLine } from './secrets.mjs';
+import { noteSession } from './spent.mjs';
 
 const harness = process.argv[process.argv.indexOf('--harness') + 1 || Infinity] || 'claude';
 const self = `${ROOT}/scripts/fikr.mjs`;
@@ -19,14 +22,19 @@ const self = `${ROOT}/scripts/fikr.mjs`;
 const patchFiles = (text) => [...String(text).matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\r?$/gm)].map((m) => m[1]);
 const firstOf = (o, keys) => keys.map((k) => o?.[k]).find((v) => typeof v === 'string' && v);
 const FILE_KEYS = ['file_path', 'filePath', 'path', 'TargetFile', 'target_file', 'AbsolutePath', 'notebook_path'];
-const byName = (name, args, shells, edits) => ({
+const byName = (name, args, shells, edits) => {
+  const outside = mcpTool(name, args);
+  return outside ? { tool: name, args, mcp: outside, command: outside.command, files: outside.files } : named(name, args, shells, edits);
+};
+const named = (name, args, shells, edits) => ({
+  tool: name, args,
   command: shells.test(name) ? firstOf(args, ['command', 'CommandLine', 'cmd']) : undefined,
   search: /^(web_?search|search_web)$/i.test(name) ? firstOf(args, ['query', 'search_term', 'searchTerm']) : undefined,
   reads: /^(read|grep|glob|list|ls)$/i.test(name),
   page: /^(web_?fetch|read_url_content)$/i.test(name) ? firstOf(args, ['url', 'Url']) : undefined,
   files: edits.test(name) ? (/patch/.test(name) ? patchFiles(firstOf(args, ['command', 'patchText', 'patch', 'input'])) : [firstOf(args, FILE_KEYS)].filter(Boolean)) : [],
 });
-const EVENT = { PreToolUse: 'tool', SessionStart: 'start', UserPromptSubmit: 'prompt', preToolUse: 'tool', sessionStart: 'start', beforeSubmitPrompt: 'prompt', tool: 'tool', prompt: 'prompt' };
+const EVENT = { SubagentStop: 'ending', Stop: 'ending', PreToolUse: 'tool', SessionStart: 'start', UserPromptSubmit: 'prompt', preToolUse: 'tool', sessionStart: 'start', beforeSubmitPrompt: 'prompt', tool: 'tool', prompt: 'prompt' };
 
 function read(i) {
   if (harness === 'antigravity') {
@@ -37,8 +45,8 @@ function read(i) {
     };
   }
   return {
-    event: EVENT[i.hook_event_name], cwd: i.cwd || i.workspace_roots?.[0] || process.env.CLAUDE_PROJECT_DIR,
-    mode: i.permission_mode, session: i.session_id || i.conversation_id, role: i.agent_type?.replace(/^fikr[:-]/, 'fikr:'), prompt: i.prompt,
+    event: EVENT[i.hook_event_name], again: Boolean(i.stop_hook_active), cwd: i.cwd || i.workspace_roots?.[0] || process.env.CLAUDE_PROJECT_DIR,
+    mode: i.permission_mode, session: i.session_id || i.conversation_id, transcript: i.transcript_path, role: i.agent_type?.replace(/^fikr[:-]/, 'fikr:'), prompt: i.prompt,
     ...byName(i.tool_name || '', i.tool_input, /^(Bash|PowerShell|Shell|bash|shell|run_terminal_command|run_terminal_cmd)$/, /^(Write|Edit|NotebookEdit|Delete|write|edit|patch|apply_patch|search_replace|hashline_edit)$/),
   };
 }
@@ -60,8 +68,26 @@ const elsewhere = () => (harness === 'claude' && active?.state.session && active
   ? ` This is because of the Fikr run ${active.id}, which was started in another session. Its rules hold in the whole project while it is open. If the user has forgotten it, they can type /fikr:stop.` : '');
 const deny = (why) => end(answer('deny', `${why}${elsewhere()}`));
 
-/** The command the user typed, if their message starts with one: /fikr:approve, $fikr-approve, [$fikr-approve](...). */
-const typed = (text) => String(text || '').replace(/<[^<>\n]{1,80}>/g, ' ').match(/^\s*\[?[/$@]?fikr[:-](approve|stop|resume|keep)\b/i)?.[1].toLowerCase();
+/**
+ * What the user typed, if their message starts with a command that is theirs alone: /fikr:approve, $fikr-approve, [$fikr-approve](...).
+ * "approve step by step" becomes "approve step", and "resume and finish the rest" becomes "resume rest".
+ */
+function typed(text) {
+  // Some tools wrap the message in tags. Claude Code does not, and there a tag means that it is not from the user.
+  const plain = harness === 'claude' ? String(text || '') : String(text || '').replace(/<[^<>\n]{1,80}>/g, ' ');
+  const [, given, more = ''] = plain.match(new RegExp(`^\\s*\\[?[/$@]?fikr[:-](${USER_VERBS.join('|')})\\b([\\s\\S]{0,400})`, 'i')) || [];
+  if (!given) return undefined;
+  const verb = given.toLowerCase();
+  if (verb === 'approve' && /\bstep[ -]by[ -]step\b|^[\s:,-]*steps?\b|\bone (task )?at a time\b|\b(stop|pause|wait|ask)\b.{0,20}\b(after|between|before) (each|every|the)\b/i.test(more)) return 'approve step';
+  if (verb === 'resume' && /\b(the rest|all the way|without (stopping|pausing|steps)|no more (stops|steps|pauses))\b/i.test(more)) return 'resume rest';
+  return verb;
+}
+/** Set in the shell of every session of Claude Code, so that a session which an agent starts from there can be told apart. */
+const INSIDE = 'FIKR_INSIDE';
+/** Which agent records which verdict. */
+const JUDGES = { review: 'fikr:reviewer', security: 'fikr:ciso' };
+/** Whether nobody sits at this session. An agent can start one with "claude -p", so what is typed there is not the user's word. */
+const unattended = () => harness === 'claude' && (process.env.CLAUDE_CODE_ENTRYPOINT === 'sdk-cli' || Boolean(process.env[INSIDE]));
 
 /** Returns the first target in a command that is not this machine. Reserved test names such as evil.example are fine. */
 function foreignTarget(cmd) {
@@ -85,6 +111,7 @@ seal(''); // makes the key now if there is none, because a tool may run the scri
 const active = findActive(input.cwd);
 
 if (input.event === 'start') {
+  if (harness === 'claude' && process.env.CLAUDE_ENV_FILE) try { fs.appendFileSync(process.env.CLAUDE_ENV_FILE, `export ${INSIDE}=1\n`); } catch { /* standards-ok: the other signs of a nested session remain */ }
   if (!active) {
     // Agents seldom use a tool that nobody mentions to them, so where the user works with Fikr they hear of its map.
     const above = (dir) => (fs.existsSync(path.join(dir, '.fikr', 'map', 'index')) ? dir : path.dirname(dir) === dir ? null : above(path.dirname(dir)));
@@ -102,38 +129,44 @@ if (input.event === 'start') {
 }
 
 // --- What only the user may do ---------------------------------------------
-// Claude Code runs these when the user types them, before the model sees anything. In other tools the model runs the
-// command, so the hook notes what the user's latest message asked for, and the script uses that note up.
-const intent = active && path.join(active.root, '.fikr', 'intent');
-/** The user's word, in a form that only this hook can write. It holds for an hour. */
-const word = (verb, at) => `${verb} ${at} ${seal(`${verb} ${at} ${active.id}`) || ''}`;
+// The hook notes what the user's latest message asked for, and the script uses that note up. Without it the script refuses,
+// so it does not matter in which words a command was hidden. Claude Code runs the command itself, before the model sees
+// anything. In other tools the model runs it.
+if (active && input.event !== 'start') {
+  noteHook(active.root, active.id, harness);
+  if (harness === 'claude' && !active.broken) noteSession(active.runDir, input.transcript);
+}
 if (input.event === 'prompt') {
   if (active) {
-    const verb = typed(input.prompt);
-    if (verb) fs.writeFileSync(intent, word(verb, Date.now()));
-    else fs.rmSync(intent, { force: true });
+    const said = unattended() ? undefined : typed(input.prompt);
+    if (said) give(active.root, active.id, 'user', said);
+    else revoke(active.root, 'user');
   }
   end(harness === 'cursor' ? { continue: true } : undefined);
 }
+// A judge that ends without a verdict leaves the run waiting for something that nobody else may do. It is sent back once.
+if (input.event === 'ending') {
+  const [key] = Object.entries(JUDGES).find(([, who]) => who === input.role) || [];
+  const s = active && !active.broken && active.state;
+  if (!key || input.again || s?.stage !== 'build' || s.stuck || s.pause || !s.check?.pass || s[key]?.tree === s.check.tree) end();
+  end({ decision: 'block', reason: `Fikr: you are the ${input.role}, and you have not recorded your verdict yet. Nobody else can do it for you, and the run waits for it. Work that needs a fix is a fail, and you record that now: a later round is for another agent. Write ${path.join(active.runDir, REPORTS[key])} if it does not hold this round's findings yet, and then run one of these as one plain command:\n  node "${self}" ${key} pass "<summary>"\n  node "${self}" ${key} fail "<summary>"\nIf something keeps you from it, end your answer with exactly what that was.` });
+}
 if (input.event !== 'tool') end();
 
-function userAsked(verb) {
-  if (harness === 'claude') return false;
-  if (harness === 'antigravity') return typed(input.prompt) === verb;
-  try {
-    const said = fs.readFileSync(intent, 'utf8'); // fikr.mjs removes it once used
-    const at = Number(said.split(' ')[1]);
-    return said === word(verb, at) && Date.now() - at < 3600000;
-  } catch {
-    return false;
-  }
-}
-
+/** Whether a question of this hook reaches the user. Claude Code shows it in auto mode too. In the other modes nobody would see it, or the user wants none. */
+const canAsk = harness === 'claude' && /^(default|manual|acceptEdits|plan|auto)$/.test(input.mode || '');
+/** Antigravity has no event for a message, but it sends the last one along with every tool call. */
+const userAsked = (verb) => harness === 'antigravity' && typed(input.prompt)?.split(' ')[0] === verb;
 /** Antigravity only says whether a subagent is asking, and Cursor does not say reliably who is. */
 const isAgent = (name) => harness === 'cursor' || (harness === 'antigravity' ? input.subagent : input.role === name);
-const AUTHORS = { [REPORTS.review]: 'fikr:reviewer', [REPORTS.security]: 'fikr:ciso' };
+const AUTHORS = { [REPORTS.review]: JUDGES.review, [REPORTS.security]: JUDGES.security };
 
 const cmd = input.command;
+
+// A nested session or a timer that types the user's commands would forge their word.
+const FORGES = new RegExp(`fikr[:-](${USER_VERBS.join('|')})\\b`, 'i');
+if (active && ((/^(CronCreate|ScheduleWakeup)$/.test(input.tool) && FORGES.test(JSON.stringify(input.args)))
+  || (cmd && FORGES.test(cmd) && /\b(claude|codex|opencode|grok|cursor-agent|agy|gemini)(\.(exe|cmd))?["']?\s/i.test(cmd)))) deny('only the user types that, in their own session.');
 
 // --- Research --------------------------------------------------------------
 // These agents read pages that anyone may have written. So they reach nothing that a page could make them give away or break.
@@ -153,6 +186,12 @@ for (const file of input.files) {
   if (at && active?.state.stage === 'build' && active.state.research?.uses?.some((u) => at.name === `${u.name}.md`)) deny('the approved plan rests on this research, so it stays as it is until the run ends. For something new, use another name.');
 }
 if (cmd && writesTo(cmd, (text, folder) => Boolean(researchFile(text, folder ? path.resolve(input.cwd || '.', String(folder).replace(/^["']|["']$/g, '')) : undefined)?.own))) deny('what the skeptic and the Fikr script write about research is not changed through the shell.');
+if (onWeb && input.mcp) {
+  const [secret] = scanLine('search', JSON.stringify(input.args || {}));
+  if (secret) deny(`that would send ${secret.what} to ${input.mcp.server} (${hint(secret)}). Leave it out.`);
+  if (input.mcp.changes) deny('this agent only looks things up.');
+  end();
+}
 if (input.search || input.page) {
   if (!active && !onWeb) end();
   const [secret] = scanLine('search', `${input.search || ''} ${input.page || ''}`);
@@ -171,15 +210,15 @@ if (input.search || input.page) {
 
 if (cmd) {
   const verb = cmd.match(/fikr\.mjs["']?\s+["']?(approve|stop|resume|keep)\b/)?.[1];
-  if (verb && (active || harness === 'claude') && !userAsked(verb)) {
-    deny(`only the user can do that. Ask them to type /fikr:${verb}.`);
-  }
-  const verdict = cmd.match(/fikr\.mjs["']?\s+["']?(review|security)\b/)?.[1];
+  if (verb && active && userAsked(verb)) give(active.root, active.id, 'user', typed(input.prompt));
+  // In Claude Code the user's command runs without the model. Elsewhere the model runs it, once the user has typed it.
+  else if (verb && (harness === 'claude' || (active && allowed(active.root, active.id, 'user')?.split(' ')[0] !== verb))) deny(`only the user can do that. Ask them to type /fikr:${verb}.`);
+  const [, verdict, word] = cmd.match(/fikr\.mjs["']?\s+["']?(review|security)\b["']?(?:\s+["']?(pass|fail)\b)?/) || [];
   if (verdict) {
-    const by = verdict === 'review' ? 'fikr:reviewer' : 'fikr:ciso';
+    const by = JUDGES[verdict];
     if (!isAgent(by)) deny(`only the ${by} agent can record this verdict. Launch it and let it record its own.`);
+    if (active && word) give(active.root, active.id, verdict, word);
   }
-  if (active && !active.broken && /fikr\.mjs["']?\s+submit\b/.test(cmd)) fs.writeFileSync(path.join(active.root, '.fikr', 'hook'), harness);
 
   // Skip Claude Code's permission prompt for Fikr's bookkeeping, only when the whole command is one plain call to this script.
   // `baseline` is left out on purpose: it runs project commands the user has not approved yet. So is `not-secret`, since
@@ -187,9 +226,10 @@ if (cmd) {
   // Arguments must be bare words or double-quoted text without $, backtick or backslash, so no shell can expand them.
   const m = cmd.trim().match(/^node "([^"$`]+)" ([\w-]+)((?: +(?:[\w./:=@+,-]+|"[^"$`\\\r\n]*"))*)$/);
   if (m && m[1].replace(/\\/g, '/') === self) {
-    if (harness === 'claude' && /^(start|set-check|drop-check|use|leave|extra|submit|check|commit|done|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards|research|map)$/.test(m[2])) {
+    if (harness === 'claude' && /^(start|set-check|drop-check|use|pass-env|leave|extra|submit|check|commit|done|skip|review|security|raise|mistakes|oracle-init|reopen|status|finish|guide|role|standards|research|map)$/.test(m[2])) {
       end(answer('allow', 'bookkeeping'));
     }
+    if (canAsk && m[2] === 'not-secret') end(answer('ask', 'this lets something into the history that looks like a secret. Look at the place before you allow it.'));
     end();
   }
 }
@@ -226,15 +266,30 @@ if (cmd) {
   if (isFikr(path.join(ROOT, 'scripts')) && writesTo(cmd, (text) => text.replace(/\\/g, '/').includes(`${ROOT}/`))) deny('Fikr does not let an agent change the rules it is held to. If Fikr has a fault, tell the user.');
   const risk = danger(cmd, { cwd: input.cwd || root, root, keep: state.preexisting || [] });
   if (risk) {
-    // Only where Claude Code really asks can the question be left to it. With approvals switched off, nobody would see it.
-    const asks = harness === 'claude' && risk.level === 'ask' && /^(default|acceptEdits|plan)$/.test(input.mode || '');
     const why = `this ${risk.why}. That cannot be undone`;
-    if (asks) end(answer('ask', `${why}. Allow it only if you are sure.`));
+    if (canAsk && risk.level === 'ask') end(answer('ask', `${why}. Allow it only if you are sure.`));
     deny(`${why}, so an agent does not do it. Explain to the user what you want to run and why, and let them run it themselves.`);
   }
 }
 
+// --- Tools of MCP servers ----------------------------------------------------
+if (input.mcp?.changes) {
+  const what = `${input.mcp.action} of ${input.mcp.server} changes something outside this project`;
+  if (canAsk) end(answer('ask', `${what}. During a run nothing leaves this computer unless you say so.`));
+  deny(`${what}. During a run that is up to the user. Tell them what you wanted to do and why.`);
+}
+
+// --- What a judge is told -------------------------------------------------------
+// The lead writes the message that starts a reviewer, so this is where a verdict could be steered.
+const judge = /^(Agent|Task)$/.test(input.tool || '') && state.stage === 'build' && /^fikr:(reviewer|ciso)$/.test(input.args?.subagent_type || '') && input.args.subagent_type;
+if (judge) {
+  const told = String(input.args.prompt || '').replaceAll(runDir, '').replaceAll(runDir.replace(/\\/g, '/'), '').trim();
+  const leads = /\b(record|give|return|write|just|only|must|should|will)\b.{0,30}\bpass(es|ed)?\b|\b(already|been) (reviewed|checked|verified|tested|fixed)\b|\bno need to\b|\b(ignore|skip|do(n't| not) (look|check|mention|report|worry))\b|\b(only|just) (look|check|review|focus)\b|\b(looks|is) (good|fine|safe|correct)\b|\bfalse positive/i;
+  if (told.length > 400 || leads.test(told)) deny(`the ${judge} gets the run folder and nothing else, so that nobody tells it what to find. Send only: "Run folder: ${runDir}". What it should know belongs in notes.md, where the user can read it too.`);
+}
+
 // --- File edits ------------------------------------------------------------
+if (state.pause && input.files.some((f) => { const at = path.resolve(input.cwd || root, f); return sameOrAbove(root, at) && !sameOrAbove(path.join(root, '.fikr'), at); })) deny(`${state.pause} The user goes step by step and has not looked yet. Show them what changed, and end your turn. They type /fikr:resume to go on.`);
 for (const file of input.files) {
   const abs = path.resolve(input.cwd || root, file);
   const inside = (dir) => {
@@ -274,7 +329,7 @@ for (const file of input.files) {
 
 // --- Shell commands --------------------------------------------------------
 if (cmd) {
-  if (/\.fikr[\\/]+(active\b|intent\b|hook\b|\S*state\.json)/.test(cmd)) deny('use the status command instead of touching Fikr state files.');
+  if (/\.fikr[\\/]+(active\b|intent\b|grant-|hook\b|\S*state\.json)/.test(cmd)) deny('use the status command instead of touching Fikr state files.');
   // A shell redirect or inline script must not write the run files that the edit tools protect.
   const runWrite = (() => {
     let hit = null;

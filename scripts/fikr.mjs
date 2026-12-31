@@ -11,7 +11,11 @@ import { BROKEN, REPORTS, doubt, findActive, findings, nextStep, sealed } from '
 import { DEPTHS, SOURCES, STALE_DAYS, gaps as researchGaps, keyOf, lookUp, parse, verdicts, weak, weigh } from './research.mjs';
 import { exposure, readChange } from './risk.mjs';
 import { hint, scanLine, scanPath } from './secrets.mjs';
-import { cleanCopy } from './copy.mjs';
+import { cleanCopy, forgetCopy } from './copy.mjs';
+import { execute, noLogins, visible } from './contain.mjs';
+import { recently, take, watching } from './grants.mjs';
+import { handover, readFirst } from './handover.mjs';
+import { effort, spentLines } from './spent.mjs';
 import { repeated } from './cost.mjs';
 import { sameOrAbove } from './danger.mjs';
 import { forgotten, openMap } from './map.mjs';
@@ -26,7 +30,8 @@ const KINDS = ['feature', 'fix', 'audit', 'new', 'security', 'verified'];
 const MANIFEST = /(^|\/)(package\.json|pyproject\.toml|requirements[^/]*\.txt|Cargo\.toml|go\.mod|Gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?|pubspec\.yaml|[^/]+\.csproj)$/i;
 const MAX_REVIEW_FAILS = 3;
 const MAX_CHECK_FAILS = 6;
-const CHECK_TIMEOUT_MS = 9 * 60 * 1000; // below Claude Code's 10-minute limit for one shell call
+const CHECKS_MS = 9 * 60 * 1000; // all checks together, below Claude Code's 10-minute limit for one shell call
+const LONG_CHECKS_MS = 90 * 60 * 1000; // with --long, for a shell call in the background
 
 class Refusal extends Error {}
 const refuse = (msg) => { throw new Refusal(msg); };
@@ -108,6 +113,7 @@ function keepStill(run, when) {
 // --- state ---------------------------------------------------------------
 const PAUSE = new Int32Array(new SharedArrayBuffer(4));
 function save(run) {
+  run.state.hooked ??= watching(run.root, run.id) || undefined;
   const file = path.join(run.runDir, 'state.json');
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, sealed(run.state));
@@ -155,6 +161,7 @@ function ownFiles(root) {
 
 /** Refuses when the run is stuck, or when plan.md is no longer the plan the user approved. */
 function gate(run) {
+  if (run.state.pause) refuse(`${run.state.pause} The user wants to look before the next task starts. Show them what changed, and end your turn. They type /fikr:resume to go on.`);
   if (run.state.stuck) refuse(`${run.state.stuck} Ask the user how to proceed; they can type /fikr:resume to allow more attempts.`);
   if (run.state.self && run.state.self !== ownFiles(run.root)) refuse('the files of Fikr itself changed since the user approved the plan, so its checks may not be what they were. Stop, and tell the user. If they updated Fikr, they can type /fikr:resume.');
   if (planHash(run) !== run.state.submitted?.plan) refuse('plan.md is not the plan the user approved. Undo the change, or use reopen to get a new plan approved.');
@@ -204,8 +211,9 @@ function withLock(runDir, work, limit = LOCK_LIMIT_MS) {
     try { fs.renameSync(mine, lock); break; } catch (e) {
       if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) { clear(); throw e; }
     }
-    if (abandoned(lock)) dropAbandoned(lock);
-    else if (Date.now() > until) {
+    const left = abandoned(lock);
+    if (left) dropAbandoned(lock);
+    if (Date.now() > until + (left ? LOCK_WAIT_MS : 0)) {
       clear();
       refuse('another Fikr command is changing this run right now. Wait a moment, then try again. If none is running, one was killed, and what it left behind stops counting after two minutes, or half an hour if it was the approval.');
     }
@@ -233,15 +241,26 @@ function update(stage, change) {
   });
 }
 const record = (change) => update('build', change);
-const spend = (root) => fs.rmSync(path.join(root, '.fikr', 'intent'), { force: true });
+/** The tool whose hook watches the run. Once it was seen, the run remembers it, so taking the hook away does not open the gates. */
+const hooked = (run) => run.state.hooked || watching(run.root, run.id);
+/**
+ * Makes sure that the user asked for a step, and returns what they asked for. The hook saw them type it and left a grant.
+ * Where no hook runs, this rests on instructions, and the plan message and the report say so.
+ */
+function userSaid(run, verb) {
+  const said = take(run.root, run.id, 'user');
+  if (said?.split(' ')[0] === verb) return said;
+  if (!hooked(run)) return verb;
+  return refuse(`only the user can do that, by typing /fikr:${verb} as a message of its own. The hook of this tool did not see them do it. Ask them, and end your turn.${harness === 'claude' ? ' What is typed into a session started with "claude -p", or from the shell of another session, does not count, since an agent can start one. If the user did type it and it is still refused, they close this window and open the tool themselves, from the desktop or a terminal of their own.' : ''}`);
+}
 const close = (run, stage) => withLock(run.runDir, () => {
   const latest = findActive(run.root);
   const target = latest && !latest.broken ? latest : run;
   target.state.stage = stage;
   target.state.ended = now();
-  spend(run.root);
   save(target);
   fs.rmSync(path.join(run.root, '.fikr', 'active'), { force: true });
+  forgetCopy(run.root);
 });
 
 // --- research --------------------------------------------------------------
@@ -361,10 +380,16 @@ const showChecks = ({ checks, inFolder = [] }) => {
   return rows.length ? rows.join('\n') : '  (none)';
 };
 /** The clean copy of what a commit with this tree would hold. */
-const copyOf = ({ root, state }, tree) => cleanCopy(root, (args, cwd = root) => git(args, { cwd }).out, { tree, since: state.base || 'HEAD', uses: state.uses });
+const copyOf = ({ root, state }, tree) => cleanCopy(root, (args, cwd = root, input) => git(args, { cwd, input }).out, { tree, since: state.base || 'HEAD', uses: state.uses });
+const minutes = (ms) => (ms < 90 * 1000 ? `${Math.round(ms / 1000)} seconds` : `${Math.round(ms / 60000)} minutes`);
+/** What the checks may see of the user's environment, and the names of what they do not see. */
+function surroundings({ state }, empty) {
+  const { seen, withheld } = visible(process.env, state.passEnv);
+  return { env: { ...seen, ...noLogins(empty, seen, state.passEnv), CI: seen.CI || '1', FIKR_INSIDE: '1' }, withheld };
+}
 
 /** Runs the checks on a clean copy of what will be committed, except those the user lets run in the project folder. */
-function runChecks(run, label) {
+async function runChecks(run, label, long = false) {
   const { root, runDir, state } = run;
   const logs = path.join(runDir, 'logs');
   fs.mkdirSync(logs, { recursive: true });
@@ -372,14 +397,15 @@ function runChecks(run, label) {
   // After the first approval, "before the run" is the commit it started from, not what the run made of it.
   const tree = label === 'baseline' && state.branch ? git(['rev-parse', `${state.base}^{tree}`], { cwd: root }).out : candidate(run);
   const copy = Object.keys(state.checks).every(outside) ? null : copyOf(run, tree);
-  const one = (name, command, clean) => {
+  const around = surroundings(run, copy?.empty || path.join(runDir, 'logs', 'nowhere'));
+  const limit = long ? LONG_CHECKS_MS : CHECKS_MS;
+  const until = Date.now() + limit;
+  const one = async (name, command, clean) => {
     const t = Date.now();
-    const r = spawnSync(command, {
-      cwd: clean ? copy.dir : root, shell: true, encoding: 'utf8', timeout: CHECK_TIMEOUT_MS, maxBuffer: 1 << 28,
-      stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, CI: process.env.CI || '1', ...(clean && copy.env) },
-    });
-    let pass = r.status === 0;
-    let text = `$ ${command}\n${r.stdout || ''}${r.stderr || ''}${r.error ? `\n${r.error.message}` : ''}`;
+    const r = t >= until ? { status: null, late: true, unstarted: true, text: '' } : await execute(command, { cwd: clean ? copy.dir : root, env: { ...around.env, ...(clean && copy.env) }, ms: until - t });
+    let pass = r.status === 0 && !r.late;
+    let text = `$ ${command}\n${r.text}`;
+    if (r.late) text += `\n${r.unstarted ? 'Not started' : 'Stopped'}: the checks took longer than ${minutes(limit)} together. ${long ? 'Something may be waiting forever, such as a server or a watcher.' : `If nothing hangs, run ${label} --long in the background of the shell tool, with a timeout of ${LONG_CHECKS_MS} ms, and wait for it.`}`;
     // The copy is gone by the time anyone follows a path in the output.
     if (clean) for (const spelled of [(p) => p, (p) => p.replace(/\\/g, '/'), (p) => p.replace(/\\/g, '\\\\')]) text = text.replaceAll(spelled(copy.dir), spelled(root));
     const rewrote = clean ? list(git(['diff', '--name-only', '-z'], { cwd: copy.dir })) : [];
@@ -395,18 +421,26 @@ function runChecks(run, label) {
     say(`${pass ? 'PASS' : 'FAIL'}  ${name}  (${((Date.now() - t) / 1000).toFixed(1)}s)  ${command}`);
     if (old?.names) say(`      except for ${old.names.length} that failed before the run too, and that the user accepted`);
     if (!pass) say(text.trimEnd().split('\n').slice(-40).join('\n'), `Full log: ${log}`, ...(old ? [old.why] : []));
-    return { pass, text, status: r.status, known: old?.names, rewrote: rewrote.length > 0 };
+    if (!pass) {
+      const missed = around.withheld.filter((n) => n.length > 3 && new RegExp(`(?<!\\w)${n.replace(/[^\w]/g, '\\$&')}(?!\\w)`).test(text));
+      if (missed.length) say(`This check mentions ${missed.join(', ')}, which it may not see. If it needs a value, prefer a made-up one in the test. Otherwise ${state.stage === 'plan' ? 'run' : 'reopen and run'} "pass-env <name>", which the user approves with the plan.`);
+    }
+    return { pass, text, status: r.status, known: old?.names, rewrote: rewrote.length > 0, late: r.late, ms: Date.now() - t };
   };
   try {
     const results = [];
     const failed = [];
     for (const [name, command] of Object.entries(state.checks)) {
       const clean = !outside(name);
-      const { pass, text, status, known, rewrote } = one(name, command, clean);
-      results.push({ name, command, pass, ran: ran(text), known, status, text: label === 'baseline' && !pass && !rewrote && (clean || !state.branch) ? text : null });
-      if (!pass && clean) failed.push({ name, command, text });
+      const { pass, text, status, known, rewrote, late, ms } = await one(name, command, clean);
+      results.push({ name, command, pass, ran: ran(text), known, status, ms, text: label === 'baseline' && !pass && !rewrote && (clean || !state.branch) ? text : null });
+      if (!pass && clean) failed.push({ name, command, text, late });
     }
-    if (failed.length) explain(run, copy.missing, failed, label === 'baseline' ? (f) => one(`${f.name} in the project folder`, f.command, false).pass : null);
+    const needy = [];
+    if (label === 'baseline') for (const f of failed.filter((x) => !x.late)) if ((await one(`${f.name} in the project folder`, f.command, false)).pass) needy.push(f.name);
+    if (failed.length) explain(run, copy.missing, failed, needy);
+    const harmed = copy?.harmed() || [];
+    if (harmed.length) say(`WARNING to pass on to the user: a check changed ${harmed.length} installed file(s) in the project, because these packages are too large to copy for a check: ${harmed.slice(0, 5).join(', ')}. Installing the packages again puts them right.`);
     return results;
   } finally {
     copy?.close();
@@ -446,11 +480,10 @@ function acceptedFailures(run, text) {
 const more = (most, results) => results.reduce((all, { name, ran: n }) => (n > (all[name] || 0) ? { ...all, [name]: n } : all), { ...most });
 
 /** Says what the clean copy left out, those named in the output first, since that is what a check may have missed. */
-function explain(run, missing, failed, retry) {
+function explain(run, missing, failed, needy) {
   const { state } = run;
   const seen = (f) => failed.some(({ text }) => text.includes(path.posix.basename(f)));
   const show = (files) => [...files].sort((a, b) => seen(b) - seen(a)).slice(0, 12).join(', ') + (files.length > 12 ? `, and ${files.length - 12} more` : '');
-  const needy = retry ? failed.filter(retry).map((f) => f.name) : [];
   if (needy.length) say(`${needy.join(', ')} passes in the project folder but not on a clean copy, so it needs something that is not committed.`);
   if (!missing.length && !state.preexisting.length && !needy.length) return;
   say('Checks run on a clean copy of what will be committed, with the installed packages.');
@@ -501,6 +534,13 @@ function keepPlan(run, tree) {
   The work needs it: extra <paths> "<why the work needs them>". The reviewer judges the reason, and the user sees it.
   It is new and not part of the work, or you do not know whose it is: leave <path>. It stays where it is, out of every commit. Tell the user.
   It is a change that you did not make: ask the user.${odd.some((c) => c.secret) ? '\nOne marked [often private] can only go in when the plan itself names it, so that the user approves it. In doubt, leave it.' : ''}`);
+}
+/** The commit message with what a reader needs to find this run again. Lines of that kind that are there already stay. */
+function signed(message, state, tasks) {
+  const passed = state.check.results.filter((r) => r.name !== 'standards').map((r) => r.name).join(', ');
+  const lines = [`Fikr-Run: ${state.id}`, ...(tasks.length ? [`Fikr-Task: ${tasks.join(', ')}`] : []), ...(passed ? [`Fikr-Checks: ${passed}`] : [])];
+  const r = git(['interpret-trailers', '--no-divider', ...lines.flatMap((l) => ['--trailer', l])], { ok: true, input: `${message.trim()}\n` });
+  return r.code === 0 && r.out ? r.out : message;
 }
 /** Finds what the user of `extra` or `leave` means among `files`: a file, or everything in a folder. */
 function pick(given, files, otherwise) {
@@ -566,6 +606,13 @@ function slowly({ state }, code) {
   const hits = code.flatMap(({ file, text, added }) => repeated(file, text, added).map((h) => ({ ...h, file })));
   if (!hits.length) return [];
   return [{ about: 'size', key: sha(`slow\0${[...new Set(hits.map((h) => `${h.file}\0${h.text}`))].sort().join('\0')}`), text: `work that grows faster than the data: ${hits.slice(0, 8).map((h) => `${h.file}:${h.line} ${h.text}`).join('; ')}${hits.length > 8 ? ` and ${hits.length - 8} more` : ''}. ${state.scale ? `The plan says about the size: ${state.scale}` : 'The plan does not say how much data there will be.'}` }];
+}
+/** The files that a person should read first, with the reason for each. */
+async function firstReads(run) {
+  const { root, state } = run;
+  const change = readChange((args) => git(args, { cwd: root }).out, state.base, 'HEAD');
+  const map = await openMap(root).catch(() => null);
+  return readFirst(change, state, map);
 }
 /** Files that nearly always changed with those of this change before, and that it leaves alone. Only in a finished change, since a later task may still get to them. */
 function overlooked(run, tree) {
@@ -750,10 +797,28 @@ const opt = (args, name) => {
   return v;
 };
 
+/** Takes an option without a value out of the arguments, and says whether it was there. */
+const flag = (args, name) => { const i = args.indexOf(`--${name}`); return i >= 0 && Boolean(args.splice(i, 1)); };
+
+/** The text below a heading, up to the next one. Null when there is no such heading. */
+const below = (text, heading) => text.replace(/\r\n/g, '\n').split(new RegExp(`^## +${heading}\\b.*$`, 'im'))[1]?.split(/^#{1,6} /m)[0].trim() ?? null;
+/** What a report must hold before it can say that the work passed. A script cannot judge a review, but it can refuse one that says nothing. */
+const SHOWN = {
+  review: [['Not verified', 'what you could not check, or why nothing is left']],
+  security: [['Attacks', 'one line for each attack you tried, and what happened'], ['Not tested', 'what you could not try, or why nothing is left']],
+};
+function unproven(key, report) {
+  return SHOWN[key].filter(([heading]) => !substantial(below(report, heading))).map(([heading, what]) => `"## ${heading}": ${what}`);
+}
+
 function verdict(key, label, args) {
   const [word, ...summary] = args;
   if (!['pass', 'fail'].includes(word) || !summary.length) refuse(`usage: ${key} <pass|fail> "<one-line summary>"`);
   const pass = word === 'pass';
+  const by = key === 'review' ? 'fikr:reviewer' : 'fikr:ciso';
+  const asker = need('build');
+  const allowed = take(asker.root, asker.id, key);
+  if (hooked(asker) && allowed !== word) refuse(`only the ${by} agent can record this verdict, and the hook did not see that agent do it. The agent runs exactly this, as one plain command: node "${ROOT}/scripts/fikr.mjs" ${key} ${word} "<summary>"`);
   // The reviewer and the CISO may record at the same moment, so the slow part comes before the lock.
   const active = gate(need('build'));
   const tree = candidate(active);
@@ -776,13 +841,17 @@ function verdict(key, label, args) {
     if (unsaid.length) refuse(`these tasks were in the plan the user approved, and were skipped:\n  ${unsaid.map((t) => `${t.id}  ${t.title}. Reason given: ${t.reason}`).join('\n  ')}\nreview.md must say for each whether the goal is met without it, in a line of its own that starts with its number, such as "${unsaid[0].id}: <why the goal is met without it>". If it is not met, that is a blocking finding. To say that you did not look at it is no answer.`);
     const silent = key === 'review' ? (s.doubts || []).filter((d) => !substantial(judged(report, d.id))) : [];
     if (silent.length) refuse(`review.md must say what you make of each of these, in a line of its own that starts with its number, such as "${silent[0].id}: <why it is right, or that it hides something>":\n  ${silent.map((d) => `${d.id}  ${d.text}`).join('\n  ')}\nOne that hides something is a blocking finding. To say that you did not look at it is no answer.`);
+    const built = key === 'review' && pass ? s.tasks.filter((t) => t.status === 'done' && !substantial(judged(report, t.id))) : [];
+    if (built.length) refuse(`review.md must say for each task what proves that it is done, in a line of its own that starts with its number, such as "${built[0].id}: <the test or the trial that shows it, and what you tried to break it>":\n  ${built.map((t) => `${t.id}  ${t.title}`).join('\n  ')}\nTo say that you did not look at it is no answer.`);
+    const absent = pass ? unproven(key, report) : [];
+    if (absent.length) refuse(`${REPORTS[key]} does not show what a pass rests on. It needs a few words under each of these:\n  ${absent.join('\n  ')}`);
     const seen = sha(report);
     if (s.reports?.[key] === seen) refuse(`${REPORTS[key]} is still the one from the last ${label}. Write down what this round found first.`);
     s.reports = { ...s.reports, [key]: seen };
     const fails = `${key}Fails`;
     s[key] = { pass, tree, head, at: now(), summary: summary.join(' '), open };
     s.verdicts = [...(s.verdicts || []), { of: key, pass, at: now(), head: head.slice(0, 7), summary: summary.join(' '), open }];
-    if (key === 'review') s.judged = Object.fromEntries([...(s.doubts || []), ...skipped].map((d) => [d.id, (judged(report, d.id) || '').slice(0, 400)]));
+    if (key === 'review') s.judged = Object.fromEntries([...(s.doubts || []), ...(pass ? s.tasks : [])].map((d) => [d.id, (judged(report, d.id) || '').slice(0, 400)]));
     s[fails] = pass ? 0 : (s[fails] || 0) + 1;
     if (s[fails] >= MAX_REVIEW_FAILS) s.stuck = `The ${label} failed ${MAX_REVIEW_FAILS} times.`;
   });
@@ -794,15 +863,6 @@ function who(args) {
   const session = opt(args, 'session');
   if (harness === 'claude' && !session) refuse('--session is required.');
   return harness === 'claude' ? session : null;
-}
-
-/** The hook leaves this note when it sees the submit command pass by. */
-function hookSeen(root) {
-  try {
-    return Date.now() - fs.statSync(path.join(root, '.fikr', 'hook')).mtimeMs < 5 * 60 * 1000;
-  } catch {
-    return false;
-  }
 }
 
 const commands = {
@@ -902,7 +962,7 @@ const commands = {
   keep() {
     update('plan', (run) => {
     const { root, state } = run;
-    spend(root);
+    userSaid(run, 'keep');
     const { changes } = drift(run);
     if (!changes.length) refuse('no project file changed during planning, so there is nothing to keep.');
     const dirty = new Set(hasHead(root) ? list(git(['diff', '--name-only', '--no-renames', '-z', 'HEAD'], { cwd: root })) : []);
@@ -921,6 +981,19 @@ const commands = {
     });
   },
 
+  /** Lets the checks see variables of the user's environment. The user approves their names with the plan. */
+  'pass-env'(given) {
+    const bad = given.filter((n) => !/^[A-Za-z_][\w()]*$/.test(n));
+    if (!given.length || bad.length) refuse('usage: pass-env <NAME> [<NAME> ...], with names only and never a value. "pass-env none" takes all back.');
+    const run = update('plan', ({ state }) => {
+      state.passEnv = given.length === 1 && given[0] === 'none' ? [] : [...new Set([...(state.passEnv || []), ...given])];
+      state.submitted = null;
+    });
+    const { passEnv } = run.state;
+    const unset = passEnv.filter((n) => process.env[n] === undefined);
+    say(passEnv.length ? `The checks may see: ${passEnv.join(', ')}.${unset.length ? ` Not set here now: ${unset.join(', ')}.` : ''}` : 'The checks see no variables beyond the usual ones.');
+  },
+
   leave([file, ...others]) {
     const run = need();
     if (run.state.stage === 'build') return leaveOut([file, ...others].filter(Boolean));
@@ -937,13 +1010,14 @@ const commands = {
     say(`${rel} is left out again.`);
   },
 
-  baseline() {
+  async baseline(args) {
+    const long = flag(args, 'long');
     const run = need('plan');
     // Failures made for the occasion must not count as old ones.
     keepStill(run, 'during planning');
-    const results = runChecks(run, 'baseline');
+    const results = await runChecks(run, 'baseline', long);
     keepStill(run, 'while the checks ran');
-    const baseline = results.map(({ name, pass, command, status, text }) => ({ name, pass, command, status, ...(pass ? {} : text ? failures(text, run.root) : { why: 'it ran in the project folder with the work of this run in it, or it rewrites files' }) }));
+    const baseline = results.map(({ name, pass, command, status, text, ms }) => ({ name, pass, command, status, ms, ...(pass ? {} : text ? failures(text, run.root) : { why: 'it ran in the project folder with the work of this run in it, or it rewrites files' }) }));
     const most = more({}, results);
     update('plan', ({ state }) => Object.assign(state, { baseline, most }));
     Object.assign(run.state, { baseline, most });
@@ -1131,6 +1205,9 @@ const commands = {
     if (open.length) say(`Tell the user: the plan allows changes to any file in ${open.map((w) => `${w.path} (${w.count} now)`).join(', ')}.`);
     if (state.uses?.length) say(`Tell the user: the checks may read these files, which git ignores, so a fresh clone needs its own: ${state.uses.join(', ')}.`);
     if (state.adopted?.length) say(`Tell the user: these files of theirs were untracked, and will be committed with this work: ${state.adopted.join(', ')}.`);
+    if (state.passEnv?.length) say(`Tell the user: the checks, and so the tests that agents write, may see these variables from their computer: ${state.passEnv.join(', ')}. None of them should open a real system.`);
+    const slow = (state.baseline || []).reduce((sum, b) => sum + (b.ms || 0), 0);
+    if (slow > CHECKS_MS * 0.7) say(`The checks take about ${minutes(slow)} together. Run each as "check --long" in the background of the shell tool, with a timeout of ${LONG_CHECKS_MS} ms, and wait for it.`);
     if (state.inFolder?.length) say(`WARNING to pass on to the user: ${state.inFolder.join(', ')} will run in the project folder instead of on a clean copy, so a pass may rest on files that are never committed.`);
     if (draft) {
       const dir = oracle.draftDir(run.runDir);
@@ -1151,7 +1228,7 @@ const commands = {
     const failing = (state.baseline || []).filter((b) => !b.pass && b.name in state.checks && !known[b.name]).map((b) => b.name);
     if (failing.length) say(`WARNING to pass on to the user: already failing before any change: ${failing.join(', ')}. No commit is possible until that passes, so the plan must fix it first.`);
     say(...await landscape(run, scope.paths));
-    if (!hookSeen(root)) {
+    if (!recently(root) || !watching(root, run.id)) {
       say(`WARNING to pass on to the user: Fikr's hook did not run in this tool, so its gates rest on instructions alone. ${harness === 'codex' ? 'In Codex, open /hooks and trust the Fikr hooks.' : 'See "What is enforced" in the Fikr README.'}`);
     }
     say('Now show the user the plan summary and these checks, tell them to type /fikr:approve, and end your turn.');
@@ -1163,7 +1240,7 @@ const commands = {
     const session = who(args);
     const run = need('plan');
     const { root, state } = run;
-    spend(root);
+    const said = userSaid(run, 'approve');
     if (!state.submitted) refuse('the plan has not been submitted yet, so there is nothing to approve.');
     if (planHash(run) !== state.submitted.plan) {
       state.submitted = null;
@@ -1211,20 +1288,23 @@ const commands = {
       say(`The spec and its tests are committed and locked: ${Object.keys(lock.files).length} files.`);
     }
     Object.assign(state, { stage: 'build', approved: now(), check: null, review: null, security: null, mistakes: null, checkFails: 0, reviewFails: 0, securityFails: 0, stuck: null });
-    Object.assign(state, { session, harness, self: ownFiles(root), definitions: howChecksRun(run) });
+    Object.assign(state, { session, harness, self: ownFiles(root), definitions: howChecksRun(run), step: / step$/.test(said), pause: null, witnessed: Boolean(hooked(run)) });
     state.original ??= state.definitions; // the report compares with the first approval, also when later ones changed it
     save(run);
-    say(`The user approved the plan. Branch: ${state.branch} (from ${state.baseBranch}).`, `Next: ${nextStep(state)}`);
+    say(`The user approved the plan. Branch: ${state.branch} (from ${state.baseBranch}).`, ...(state.step ? ['They want to go step by step: after each task the run waits until they have looked and typed /fikr:resume.'] : []), `Next: ${nextStep(state)}`);
     }, APPROVE_LIMIT_MS);
   },
 
-  check() {
+  async check(args) {
+    const long = flag(args, 'long');
     const run = gate(need('build'));
     keepOracle(run);
     const before = candidate(run);
     keepDefinitions(run);
     keepPlan(run, before);
-    const results = runChecks(run, 'check');
+    const began = Date.now();
+    const results = await runChecks(run, 'check', long);
+    const took = Date.now() - began;
     const automated = results.length;
     const fewer = results.filter((x) => x.pass && x.ran !== null && x.ran < (run.state.most?.[x.name] || 0)).map((x) => ({ key: sha(`fewer\0${x.name}\0${x.ran}`), text: `the check "${x.name}" ran ${x.ran} tests, and ${run.state.most[x.name]} earlier in this run` }));
     const code = addedCode(run);
@@ -1241,7 +1321,7 @@ const commands = {
       s.allowed = run.state.allowed;
       const { ids, open } = numbered(s, found);
       Object.assign(s, { doubtIds: ids, doubts: open, most: more(s.most, results) });
-      s.tries = { passed: (s.tries?.passed || 0) + (pass ? 1 : 0), failed: (s.tries?.failed || 0) + (pass ? 0 : 1) };
+      s.tries = { passed: (s.tries?.passed || 0) + (pass ? 1 : 0), failed: (s.tries?.failed || 0) + (pass ? 0 : 1), ms: (s.tries?.ms || 0) + took };
       s.check = { pass, tree, at: now(), results: results.map(({ name, pass: p, known }) => ({ name, pass: p, known: known?.length || undefined })) };
       s.checkFails = pass ? 0 : s.checkFails + 1;
       if (s.checkFails >= MAX_CHECK_FAILS) s.stuck = `Checks failed ${MAX_CHECK_FAILS} times in a row.`;
@@ -1267,12 +1347,14 @@ const commands = {
     keepPlan(run, state.check.tree);
     const files = stageSafely(run);
     if (!files.length) refuse('there is nothing to commit. If the task needed no change, use skip with a reason.');
-    const r = git(['commit', '-m', message], { cwd: root, ok: true });
+    const r = git(['commit', '-F', '-'], { cwd: root, ok: true, input: signed(message, state, task) });
     if (r.code !== 0) refuse(`git refused the commit (perhaps a project hook):\n${(r.err + r.out).trim().split('\n').slice(-30).join('\n')}`);
     const short = git(['rev-parse', '--short', 'HEAD'], { cwd: root }).out;
     ({ state } = record((latest) => {
       for (const t of latest.state.tasks) if (task.includes(t.id)) Object.assign(t, { status: 'done', commit: short, reason: undefined });
       latest.state.ciso = cisoReasons(latest);
+      const next = latest.state.tasks.find((t) => t.status === 'todo');
+      if (latest.state.step && task.length && next) latest.state.pause = `${task.join(' and ')} ${task.length === 1 ? 'is' : 'are'} committed as ${short}, and ${next.id} comes next.`;
       const runs = howChecksRun(latest);
       if (latest.state.definitions) latest.state.definitions = { ...runs, ...Object.fromEntries(Object.entries(latest.state.definitions).filter(([, v]) => v !== null)) };
     }));
@@ -1360,7 +1442,7 @@ const commands = {
     if (trackedDirty(root).length) refuse('commit first.');
     const copy = copyOf(run, tree);
     let r;
-    try { r = oracle.plant(copy, state.oracle, say); } finally { copy.close(); }
+    try { r = oracle.plant({ dir: copy.dir, env: { ...surroundings(run, copy.empty).env, ...copy.env } }, state.oracle, say); } finally { copy.close(); }
     if (r.error) refuse(r.error);
     record(({ state: s }) => { s.mistakes = { tree, ...r }; });
     if (!r.tried) return say('Found nothing to plant a mistake in, so the run cannot finish yet. The files under "Covers:" are missing or hold no rules.', `${FIX_COVERS}.`);
@@ -1386,7 +1468,7 @@ const commands = {
     say(`Back to planning. Revise ${planPath(run)}, submit it, and explain to the user why the approved plan no longer holds.`, 'Keep the ids and titles of finished tasks unchanged.');
   },
 
-  finish() {
+  async finish() {
     const run = gate(need('build'));
     const { root, runDir, state } = run;
     const tree = candidate(run);
@@ -1415,6 +1497,7 @@ const commands = {
     update('build', ({ state: fresh }) => { fresh.ciso = why; });
     if (why.length && !tested) gaps.push(`the CISO has not passed the final code. He is needed because ${why.join('; ')}`);
     if (gaps.length) refuse(`not finished:\n  - ${gaps.join('\n  - ')}`);
+    const reads = await firstReads(run);
     const log = git(['log', '--reverse', '--format=- %h %s', `${state.base}..HEAD`], { cwd: root }).out || '- (none)';
     const stat = git(['diff', '--shortstat', state.base, 'HEAD'], { cwd: root }).out.trim() || 'no changes';
     const out = (state.left || []).filter((f) => state.preexisting.includes(f) && fs.existsSync(path.join(root, f)));
@@ -1431,6 +1514,7 @@ const commands = {
       ...state.tasks.map((t) => `- ${t.id} ${t.status}: ${t.title}${t.commit && t.status === 'done' ? ` (in ${t.commit})` : ''}${t.reason ? `. Reason given: ${t.reason}\n  The reviewer: ${state.judged?.[t.id] || 'not judged'}` : ''}`), '',
       ...(state.scale ? ['## Size', state.scale, ''] : []),
       ...(state.research ? ['## Research', ...researchLines(state.research).map((l) => (l.startsWith('  ') ? l : `- ${l}`)), ''] : []),
+      '## Read these first', ...reads, '',
       '## Proof',
       ...state.check.results.map((r) => `- ${r.name}: pass${r.known ? `, except for ${r.known} failure(s) from before the run that you accepted` : ''}${state.inFolder?.includes(r.name) ? ', in the project folder. Nothing shows that it holds for a fresh clone' : ''}`), ...(state.check.results.some((r) => r.name !== 'standards') ? [] : ['- This project has no automated checks of its own.']),
       ...(onCopy ? [`- The checks ran on a clean copy of what is committed${state.uses?.length ? `, plus these files that git ignores: ${state.uses.join(', ')}` : ''}`] : []),
@@ -1440,6 +1524,8 @@ const commands = {
         `- Planted mistakes caught: ${state.mistakes.caught} of ${state.mistakes.tried}`, ...state.mistakes.missed.map((m) => `  - missed: ${m}`),
       ] : []),
       ...(state.tries ? [`- The checks passed ${state.tries.passed} and failed ${state.tries.failed} times along the way`] : []),
+      ...(state.passEnv?.length ? [`- The checks could see these variables of your computer: ${state.passEnv.join(', ')}`] : []),
+      ...(state.witnessed ? [] : ['- No hook ran in this tool, so nothing proves that you approved the plan yourself, or that a separate agent reviewed the work.']),
       `- Independent review: ${state.review.summary}`,
       tested ? `- Security test: ${state.security.summary}`
         : `- Security test: not run. The approved plan rated this low risk (${state.risk.reason}), and the script found nothing sensitive in the finished code.`,
@@ -1452,11 +1538,14 @@ const commands = {
       ...(cleared(state).length ? ['', '## Looked like secrets, and were cleared', 'Check these yourself before you push.', ...cleared(state).map((c) => `- ${c}`)] : []),
       ...(out.length ? ['', `New in the folder during the run and left out of the commits, because they are not part of the work: ${out.join(', ')}`] : []),
       ...(left.length ? ['', `Changed but not committed, because they were untracked before the run: ${left.join(', ')}`] : []),
-      ...(state.reopened ? ['', `The plan was reopened once or more. Last reason: ${state.reopened}`] : []), '',
+      ...(state.reopened ? ['', `The plan was reopened once or more. Last reason: ${state.reopened}`] : []),
+      '', '## Time and tokens', ...spentLines(state, effort(runDir, state)), '',
     ].join('\n');
     fs.writeFileSync(path.join(runDir, 'report.md'), report);
+    const reviews = Object.fromEntries(Object.entries(REPORTS).map(([key, f]) => [key, quietly(() => fs.readFileSync(path.join(runDir, f), 'utf8')) || '']));
+    fs.writeFileSync(path.join(runDir, 'pull-request.md'), handover({ state, plan: fs.readFileSync(planPath(run), 'utf8'), reviews, commits: log, stat, reads, limits: { review: below(reviews.review, 'Not verified'), security: tested ? below(reviews.security, 'Not tested') : null } }));
     close(run, 'done');
-    say(report, `Saved to ${path.join(runDir, 'report.md')}`, `The user can look with: git diff ${state.baseBranch}...${state.branch}`);
+    say(report, `Saved to ${path.join(runDir, 'report.md')}`, `The user can look with: git diff ${state.baseBranch}...${state.branch}`, `A description for a pull request, for people who were not here, is in ${path.join(runDir, 'pull-request.md')}`);
   },
 
   resume(args) {
@@ -1466,12 +1555,14 @@ const commands = {
     withLock(first.runDir, () => {
       const run = findActive(process.cwd()) || need();
       if (run.broken === 'unreadable') refuse(BROKEN.unreadable);
+      const said = userSaid(run, 'resume');
       if (run.broken) {
         Object.assign(run.state, { stage: 'plan', submitted: null, startTree: fingerprint(run.root), check: null, review: null, security: null, mistakes: null });
         say('The records of this run were not as Fikr left them, so its approval and its verdicts no longer count. Compare plan.md and the list below with the commits, tell the user what does not fit, and submit the plan again for their approval.');
       }
       if (run.state.self) run.state.self = ownFiles(run.root);
-      spend(run.root);
+      if (run.state.pause) run.state.pause = null;
+      if (/ rest$/.test(said)) run.state.step = false;
       if (run.state.stuck) Object.assign(run.state, { stuck: null, checkFails: 0, reviewFails: 0, securityFails: 0 });
       Object.assign(run.state, { session, harness });
       save(run);
@@ -1481,6 +1572,7 @@ const commands = {
 
   stop() {
     const first = findActive(process.cwd()) || need();
+    userSaid(first, 'stop');
     if (first.broken === 'unreadable') {
       fs.rmSync(path.join(first.root, '.fikr', 'active'), { force: true });
       return say(`Stopped. The state of run ${first.id || '(unknown)'} could not be read. What is left of it stays in ${first.runDir}, and its branch and changes are untouched.`);
@@ -1505,6 +1597,7 @@ const commands = {
     say(`Run: ${run.id} (${state.kind})`, `Stage: ${state.stage}`, `Run folder: ${run.runDir}`, `Branch: ${state.branch ? `${state.branch}, base commit ${state.base}` : '(created on approval)'}`, 'Checks:', showChecks(state));
     if (state.uses?.length) say(`Ignored files the checks may read: ${state.uses.join(', ')}`);
     if (state.tasks.length) say('Tasks:', ...state.tasks.map((t) => `  [${t.status}] ${t.id}: ${t.title}${t.commit && t.status === 'done' ? ` (in ${t.commit})` : ''}${t.reason ? `. Reason given: ${t.reason}` : ''}`));
+    say('Spent so far:', ...spentLines(state, effort(run.runDir, state)).map((l) => `  ${l}`));
     if (state.stage === 'build') {
       const tree = candidate(run);
       const word = (x) => {
@@ -1557,7 +1650,7 @@ const commands = {
 };
 
 /** The options of each command. set-check takes whatever its check needs. */
-const OPTIONS = { research: ['depth'], start: ['session'], resume: ['session'], approve: ['session'], commit: ['message', 'task'] };
+const OPTIONS = { baseline: ['long'], check: ['long'], research: ['depth'], start: ['session'], resume: ['session'], approve: ['session'], commit: ['message', 'task'] };
 /** Takes --name=value apart, and refuses an option that the command does not know, since a typo would otherwise be ignored. */
 function options(command, args) {
   if (command === 'set-check') return args;
@@ -1579,8 +1672,8 @@ try {
   if (!Object.hasOwn(commands, name || '')) refuse(`unknown command "${name || ''}". Commands: ${Object.keys(commands).join(', ')}.`);
   await commands[name](rest);
 } catch (e) {
-  if (!(e instanceof Refusal)) throw e;
-  say(`REFUSED: ${e.message}`);
+  if (!(e instanceof Refusal) && e.code !== 'ENOSPC') throw e;
+  say(`REFUSED: ${e instanceof Refusal ? e.message : 'the disk is full, so nothing was saved and nothing was proven. Tell the user to free some space, then run the same command again.'}`);
   // approve, resume, keep and stop run while a skill loads, where a failing exit code would hide this message from Claude.
   process.exitCode = ['approve', 'resume', 'keep', 'stop'].includes(name) ? 0 : 1;
 }

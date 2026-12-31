@@ -61,7 +61,7 @@ test('a change that the plan does not name needs a reason, a judgement and a pla
   p.ok('commit', '--message', 'one', '--task', 'T1');
   p.no(/C1 +not in the plan/, 'review', 'pass', 'fine');
   p.byHand = true;
-  p.write(path.join(p.run, 'review.md'), '# Round 1\n## Tests and checks\nC1: right, the import moved there\n');
+  p.write(path.join(p.run, 'review.md'), `# Round 1\n${p.shows('review')}\n## Tests and checks\nC1: right, the import moved there\n`);
   p.ok('review', 'pass', 'fine');
   p.byHand = false;
   p.ok('security', 'pass', 'held');

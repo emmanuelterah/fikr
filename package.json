@@ -1,0 +1,17 @@
+{
+  "name": "fikr",
+  "private": true,
+  "description": "An agentic engineering pipeline. The scripts have no dependencies; these are for working on Fikr itself.",
+  "engines": {
+    "node": ">=18.15"
+  },
+  "scripts": {
+    "test": "node --test",
+    "lint": "eslint --max-warnings 0 ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
+  }
+}

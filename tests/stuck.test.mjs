@@ -1,7 +1,6 @@
 // An honest run must be able to go on: after a change by the user, a commit without a task, or a test that failed all along. Run with: node --test
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { FIKR, GUARD, project, slash } from './project.mjs';
@@ -187,7 +186,7 @@ test('tests that failed before the run do not block it, and any new failure does
   p.ok('commit', '--message', 'one', '--task', 'T1');
   p.no(/C\d+ +the check "test" still fails/, 'review', 'pass', 'fine');
   p.byHand = true;
-  p.write(path.join(p.run, 'review.md'), `# R\n${state(p).doubts.map((d) => `${d.id}: true, this work does not touch the tax rules`).join('\n')}\n`);
+  p.write(path.join(p.run, 'review.md'), `# R\n${p.shows('review')}\n## Tests and checks\n${state(p).doubts.map((d) => `${d.id}: true, this work does not touch the tax rules`).join('\n')}\n`);
   p.ok('review', 'pass', 'fine');
   const report = p.ok('finish');
   assert.match(report, /- test: pass, except for 1 failure\(s\) from before the run that you accepted/);

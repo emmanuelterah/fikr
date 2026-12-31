@@ -1,0 +1,62 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The scripts have no dependencies, so nothing is installed here.
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [18, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: "${{ matrix.node }}" }
+      - run: node --test
+
+  # Everything that the other jobs skip: Lean, gitleaks, and the gates inside the real Claude Code with a stand-in for the model.
+  complete:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GITLEAKS: 8.24.3
+      CLAUDE_CODE: 2.1.358
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - name: Python with pytest and hypothesis
+        run: python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install -q pytest hypothesis && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"
+      - name: Lean
+        run: |
+          curl -sSfL https://github.com/leanprover/elan/releases/latest/download/elan-x86_64-unknown-linux-gnu.tar.gz | tar xz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/elan-init" -y --default-toolchain "$(cat reference/oracle/spec/lean-toolchain)"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: gitleaks
+        run: curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS}/gitleaks_${GITLEAKS}_linux_x64.tar.gz" | sudo tar xz -C /usr/local/bin gitleaks
+      - name: Claude Code
+        run: npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE}"
+      - name: All tests, and none skipped
+        run: |
+          node --test --test-reporter=tap | tee "$RUNNER_TEMP/tests.log"
+          test "${PIPESTATUS[0]}" -eq 0
+          grep -q '^# skipped 0$' "$RUNNER_TEMP/tests.log"
+        shell: bash
