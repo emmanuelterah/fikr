@@ -369,9 +369,11 @@ export function forgotten(root, base, changed, exists) {
   return [...found.values()].sort((a, b) => b.n - a.n).slice(0, 5);
 }
 
+/** Where a name is declared, as [{file, line, end, kind}]. */
+export const declarations = (map, name) => (map.get('declared', name)?.split(' ') || []).map((d) => d.split(':')).map(([i, line, end, ...kind]) => ({ file: map.path(Number(i)), line: Number(line), end: Number(end), kind: kind.join(':') }));
 /** Every place that uses a name: {declared: [[file, line, kind]], uses: [[file, line, text]], said}. `said` counts files that only mention it in a text or comment. */
 export function uses(map, name) {
-  const declared = (map.get('declared', name)?.split(' ') || []).map((d) => d.split(':')).map(([i, line, end, ...kind]) => ({ file: map.path(Number(i)), line: Number(line), end: Number(end), kind: kind.join(':') }));
+  const declared = declarations(map, name);
   const at = map.get('names', name)?.split(' ') || [];
   const files = at.filter((i) => i[0] !== '~').map((i) => map.path(Number(i)));
   const word = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}(?![\\w$])`, 'g');

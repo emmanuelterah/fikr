@@ -168,7 +168,8 @@ test('colours in the output of a check do not hide what fails', () => {
   process.env.FORCE_COLOR = '1'; // as in a terminal
   const r = spawnSync(process.execPath, [FIKR, 'baseline'], { cwd: p.dir, encoding: 'utf8', env: Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT')) });
   delete process.env.FORCE_COLOR;
-  assert.match(r.stdout, /\u001b\[/);
+  assert.match(p.read(path.join(p.run, 'logs', 'baseline-test.log')), /\u001b\[/, 'the check did print colours');
+  assert.doesNotMatch(r.stdout, /\u001b\[/, 'and an agent does not have to read them');
   assert.match(r.stdout, /test fails before any change, in 1 place\(s\):\n {2}.*a\.test\.cjs > adds up/);
 });
 

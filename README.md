@@ -118,11 +118,11 @@ Agents tend to write what works with ten rows. So every plan has a line that say
 
 You see it before you approve. A choice that is new to the project is looked up first, see Research below. The standards tell agents which structure fits which task: a map to look up by key, binary search for data that is sorted, a heap for the largest few, and a plain loop when there are only a few dozen.
 
-After the build, a script looks for added code that repeats work for every item. **A query inside a loop (N+1) stops the commit**, unless it carries a reason that you see in the report. A search, a sort or a copy inside a loop is pointed out, and the reviewer has to say for each run whether it is fast enough at the size in the plan.
+After the build, a script looks for added code that repeats work for every item. **A query inside a loop (N+1) stops the commit**, unless it carries a reason that you see in the report. The script also looks inside the functions that the loop calls, up to three deep, and names the one that holds the query. A search, a sort or a copy inside a loop is pointed out, and the reviewer has to say for each run whether it is fast enough at the size in the plan.
 
-A query can also hide in a helper, or in a field that the ORM loads when it is read, where no search through the text finds it. So when a change reads from a database, the reviewer can pass it only by naming the test that counts the queries with few records and again with many. The number must stay the same.
+A query can also hide where no search through the text finds it, such as in a field that the ORM loads when it is read. So when a change reads from a database, the reviewer can pass it only by naming the test that counts the queries with few records and again with many. The number must stay the same.
 
-Tried on 1,995 commits of five open-source projects (Documenso, Mastodon, Saleor, Gitea, Monica), the rule about loops would have stopped 9. Read one by one, all but one were real, and that one makes demo data.
+Tried on 1,995 commits of five open-source projects (Documenso, Mastodon, Saleor, Gitea, Monica), this rule would have stopped 34. In 9 the query stood in the loop itself, and in the others it was in a function that the loop calls. Read one by one, most were real. The rest went over a short fixed list or made demo data, and would need one line with the reason.
 
 ## Two requests at once
 

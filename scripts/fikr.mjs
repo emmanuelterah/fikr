@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { added, failures, stopsEarly } from './failures.mjs';
+import { added, failures, stopsEarly, worthReading } from './failures.mjs';
 import { definitions, hollow, ran, redefined, isTestFile, weakened } from './integrity.mjs';
 import { BROKEN, REPORTS, doubt, findActive, findings, nextStep, sealed } from './lib.mjs';
 import { DEPTHS, SOURCES, STALE_DAYS, gaps as researchGaps, keyOf, lookUp, parse, verdicts, weak, weigh } from './research.mjs';
@@ -17,7 +17,7 @@ import { execute, noLogins, visible } from './contain.mjs';
 import { recently, take, watching } from './grants.mjs';
 import { handover, readFirst } from './handover.mjs';
 import { effort, spentLines } from './spent.mjs';
-import { repeated, usesData } from './cost.mjs';
+import { asking, calledInLoops, repeated, usesData } from './cost.mjs';
 import { tangled } from './readable.mjs';
 import { difference, moved, showsBehaviour } from './refactor.mjs';
 import { sameOrAbove } from './danger.mjs';
@@ -434,7 +434,7 @@ async function runChecks(run, label, long = false) {
     fs.writeFileSync(log, text);
     say(`${pass ? 'PASS' : 'FAIL'}  ${name}  (${((Date.now() - t) / 1000).toFixed(1)}s)  ${command}`);
     if (old?.names) say(`      except for ${old.names.length} that failed before the run too, and that the user accepted`);
-    if (!pass) say(text.trimEnd().split('\n').slice(-40).join('\n'), `Full log: ${log}`, ...(old ? [old.why] : []));
+    if (!pass) say(worthReading(text), `Full log: ${log}`, ...(old ? [old.why] : []));
     if (!pass) {
       const missed = around.withheld.filter((n) => n.length > 3 && new RegExp(`(?<!\\w)${n.replace(/[^\w]/g, '\\$&')}(?!\\w)`).test(text));
       if (missed.length) say(`This check mentions ${missed.join(', ')}, which it may not see. If it needs a value, prefer a made-up one in the test. Otherwise ${state.stage === 'plan' ? 'run' : 'reopen and run'} "pass-env <name>", which the user approves with the plan.`);
@@ -672,13 +672,15 @@ function knotted(code) {
   return [{ about: 'reading', key: sha(`knotted\0${[...new Set(hits.map((h) => `${h.file}\0${h.text}`))].sort().join('\0')}`), text: `code that may be hard to follow: ${hits.slice(0, 8).map((h) => `${h.file}:${h.line} ${h.text}`).join('; ')}${hits.length > 8 ? ` and ${hits.length - 8} more` : ''}` }];
 }
 /** Queries that the added code runs again for every item of a loop, and those that carry a reason. */
-function queriesInLoops({ file, text, added }) {
+function queriesInLoops({ file, text, added }, asks) {
   const lines = text.split('\n');
   const out = { problems: [], allowed: [] };
-  for (const h of repeated(file, text, added).filter((x) => x.query)) {
-    const reason = excuse(language(file), lines, h.line);
-    if (reason?.length >= 10) out.allowed.push(`${file}:${h.line}: ${reason}`);
-    else out.problems.push(`${file}:${h.line}: runs a query again for every item of a loop (N+1). Fetch the rows together, join them, or write them in one statement`);
+  const found = new Map(repeated(file, text, added).filter((h) => h.query).map((h) => [h.line, '']));
+  for (const c of calledInLoops(file, text, added)) if (!found.has(c.line) && asks(c.name, file)) found.set(c.line, `, through ${c.name} (${asks(c.name, file)})`);
+  for (const [line, through] of [...found].sort((a, b) => a[0] - b[0])) {
+    const reason = excuse(language(file), lines, line);
+    if (reason?.length >= 10) out.allowed.push(`${file}:${line}: ${reason}`);
+    else out.problems.push(`${file}:${line}: runs a query again for every item of a loop (N+1)${through}. Fetch the rows together, join them, or write them in one statement`);
   }
   return out;
 }
@@ -767,13 +769,16 @@ function addedCode(run) {
   return found;
 }
 /** Applies the checkable part of reference/standards.md to the lines this run added. */
-function runStandards(run, code) {
-  const { state } = run;
+async function runStandards(run, code) {
+  const { root, state } = run;
+  // Without a map, the test that counts queries still finds what hides in a function.
+  const map = await openMap(root).catch(() => null);
+  const asks = map ? asking(map) : () => null;
   const problems = [];
   const allowed = [];
   for (const { file, text, added } of code) {
     const r = judge(file, text, added);
-    const q = queriesInLoops({ file, text, added });
+    const q = queriesInLoops({ file, text, added }, asks);
     problems.push(...r.problems, ...q.problems);
     allowed.push(...r.allowed, ...q.allowed.filter((a) => !r.allowed.includes(a)));
   }
@@ -1417,7 +1422,7 @@ const commands = {
     const automated = results.length;
     const fewer = results.filter((x) => x.pass && x.ran !== null && x.ran < (run.state.most?.[x.name] || 0)).map((x) => ({ key: sha(`fewer\0${x.name}\0${x.ran}`), text: `the check "${x.name}" ran ${x.ran} tests, and ${run.state.most[x.name]} earlier in this run` }));
     const code = addedCode(run);
-    results.push(runStandards(run, code));
+    results.push(await runStandards(run, code));
     const pass = results.every((r) => r.pass);
     const tree = candidate(run);
     if (tree !== before) {

@@ -173,6 +173,18 @@ export function failures(output, root = '') {
   return { tool: one.tool, names: r.names.map((n) => local(n.trim()).slice(0, 300)).sort() };
 }
 
+/** How a line begins that says what failed, in the common runners, compilers and linters. */
+const FAILS = /^\s*(?:not ok\b|[\u2716\u2715\u00d7\u2717\u2718]\s|(?:--- )?FAIL(?:ED|URE)?\b|E\s{2,}\S|[\w.]*(?:Error|Exception)\b(?: \[\w+\])?:|thread '[^']*' panicked|\d+\)\s\S|error(?:\[\w+\])?:|\S+:\d+:\d+:?\s+(?:- )?error\b)/;
+/** The part of a failed output that is worth reading: the first places that fail, and the end. A runner may print much that passes after them. */
+export function worthReading(output) {
+  const lines = output.replace(COLORS, '').trimEnd().split('\n');
+  const most = 40;
+  const early = lines.slice(0, -most);
+  const parts = [];
+  for (let i = 0; i < early.length && parts.length < 3; i++) if (FAILS.test(early[i])) { parts.push(lines.slice(i, i + 16)); i += 15; }
+  return (parts.length ? [...parts.flatMap((p) => [...p, '  ...']), ...lines.slice(-10)] : lines.slice(-most)).join('\n');
+}
+
 /** Why a check may stop before it has run everything, or null. What then never ran would look as if it did not fail. */
 export function stopsEarly(command, scripts = {}) {
   const names = Object.keys(scripts);

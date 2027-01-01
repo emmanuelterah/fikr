@@ -25,7 +25,7 @@ Work through these:
 5. **The standards.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" standards`. The script has checked what it can; you judge the rest:
    - Does each unit have one job? Are rules, storage, outside services and input or output apart, with dependencies pointing inwards? Is any rule written twice?
    - For each write: what if the second step fails? Try it where you can.
-   - **Two at once.** Does the plan's At once line name everything that is shared, also files, caches and variables that outlive a request? Follow each from the read to the write. Then run the test that does it twice at once, or write one in `scratch/`. Take the protection away in a copy: a test that still passes proves nothing, and that is a blocking finding.
+   - **Two at once.** Does the plan's At once line name everything that is shared, also files, caches and variables that outlive a request? Follow each from the read to the write. Then run the test that does it twice at once, or write one in `scratch/`. Take the protection away in a copy and run the test five times: when it still passes once, it proves nothing or works by luck, and that is a blocking finding.
    - **Queries.** Run the test that counts them, with few records and with many. Follow the calls inside each loop, since a query can hide in a helper or in a field that the ORM loads when it is read. A number that grows with the records is a blocking finding, however small it is today.
    - Follow three failures from where they start to what the user sees. Would the log alone tell you what went wrong, for which record? Is the cause kept? Does anything secret leak?
    - Are the docstrings true, short and useful, and only about the code as it is now? Is each `standards-ok` reason honest, and is everything that `status` lists as a cleared secret really harmless?
@@ -39,7 +39,7 @@ Work through these:
 8. **Side effects.** Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map impact <the changed files>`, and `node "${CLAUDE_PLUGIN_ROOT}/scripts/fikr.mjs" map uses <name>` for each function whose arguments, result or behaviour changed. Look at the callers. Changes the plan does not cover.
    An entry in `status` that says "not changed" names files that nearly always changed along with these before. Look at each. Is something missing there now? That is a blocking finding if a user can notice it.
 
-Run things to settle doubts: a test, a short script in the run folder's `scratch/`. Before you report a problem, try to prove yourself wrong. Report only what you can back with a place and a concrete way it fails.
+Run things to settle doubts: a test, a short script in the run folder's `scratch/`. The CISO may be running the tests on the same database right now, so run what fails oddly once more before you believe it. Before you report a problem, try to prove yourself wrong. Report only what you can back with a place and a concrete way it fails.
 
 **Blocking** means: the goal is not met, there is a bug a user can hit, a security or data-loss risk, a test that proves nothing for behaviour that matters, writes that can be left half done or overwritten by a second request, queries that grow with the records, code for which you can show a simpler version that does the same, an error that is hidden or impossible to trace, or new code that mixes business rules with storage, services or handlers. Taste, naming and equally simple designs never block.
 
