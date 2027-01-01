@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.1
+
+Found by taking a feature and a refactor through the whole pipeline, on a small shop with a real PostgreSQL database.
+
+### Changed
+- A query that a loop reaches through other functions (N+1) stops the commit too, and the message names the function that holds it. Before, only the review could find it.
+- A failed check shows the first places that fail, and not only the last lines. With some test runners those were all tests that passed.
+- The standards say how a test for two requests at once passes by luck, and how to prevent it: repeat it, use many records, and see it fail every time without the protection.
+- The reviewer and the CISO know that the other one may be using the same test database.
+
 ## 0.10.0
 
 ### New

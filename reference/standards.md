@@ -63,7 +63,9 @@ Never read, wait, and then write what you read. Between those lines, somebody el
     assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
     assert.equal(await balance(db, 'w1'), 20);
 
-Run it against the real database engine, in a temporary database. A stand-in in memory answers one after the other and hides the race. Where only a stand-in is possible, make it wait between the read and the write. See the test fail once without the protection, or it proves nothing.
+Run it against the real database engine, in a temporary database. A stand-in in memory answers one after the other and hides the race. Where only a stand-in is possible, make it wait between the read and the write.
+
+Two things make such a test pass by luck. In the first round the other connections are still being opened, so **repeat it 10 times or more**, each time with fresh records. And rows block each other (a deadlock) only when there are many, so use 100 rather than 2. Then take the protection away and run it several times. It has to fail every time, or it proves nothing.
 
 ## Size and speed
 

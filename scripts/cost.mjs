@@ -1,8 +1,12 @@
 // Finds added code whose cost grows faster than its data. A query for every item (N+1) is refused, since it is slow at any
 // size worth storing. A search or a sort for every item is only pointed out, because with few items it does not matter.
+import fs from 'node:fs';
+import path from 'node:path';
 import { isTestFile } from './integrity.mjs';
 import { read } from './lexer.mjs';
+import { declarations } from './map.mjs';
 import { closing, language } from './standards.mjs';
+import { parts } from './symbols.mjs';
 
 const NEVER = /(^|\/)(scripts?|seeds?|seeders?|factories|migrations?|migrate|benchmarks?|examples?|demo|development|tools?|bin|\.[^/]+)\//i;
 /** Names that sound like a collection. A text or a single record is searched quickly. */
@@ -16,6 +20,8 @@ const WAIT = 'something waited for';
 const SORT = 'a sort of';
 const MOVE = 'moving every item of';
 const COPY = 'a copy of everything so far';
+/** How many functions a query may hide behind. */
+const DEEP = 2;
 
 const OPS = {
   js: [
@@ -130,20 +136,69 @@ export function usesData(file, text, added) {
   return { reads: asks.length > 0 || writes || SQL_READS.test(said), writes };
 }
 
+/** The code without its text and very long lines, and the loops in it. */
+function inLoops(lang, text) {
+  const code = read(lang, text).code.replace(/[^\n]{1000,}/g, (long) => ' '.repeat(long.length));
+  return { code, around: loops(lang, code).slice(0, MOST) };
+}
+/** The statement that a loop begins with, also when it is a chain over several lines. */
+function headOf(code, from) {
+  let start = code.lastIndexOf('\n', from - 2) + 1;
+  for (let n = 0; n < 8 && start > 0 && /^\s*(?:\.|->|\?\.)/.test(code.slice(start, start + 200)); n++) start = code.lastIndexOf('\n', start - 2) + 1;
+  return code.slice(start, from);
+}
+/** Whether all of these loops go over whole batches, or over a few items that the code itself lists. */
+const isShort = (code, inside) => inside.every(([from, , names]) => names.some((n) => BATCH.test(n)) || FEW.test(headOf(code, from)));
+/** The functions that the lines in `added` call for every item of a loop, as [{line, name}]. After a dot, a name of one word such as "get" says too little. */
+export function calledInLoops(file, text, added) {
+  const lang = language(file);
+  if (!OPS[lang] || isTestFile(file) || NEVER.test(file)) return [];
+  const { code, around } = inLoops(lang, text);
+  const calls = [...code.matchAll(/(\.|->|::)?\b([A-Za-z_]\w*)\s*\(/g)].filter((m) => !m[1] || parts(m[2]).length > 1)
+    .map((m) => ({ at: m.index, name: m[2], inside: around.filter(([from, to]) => m.index >= from && m.index < to) })).filter((c) => c.inside.length && !isShort(code, c.inside));
+  const handed = [...code.matchAll(/(?:\.|->)(?:forEach|map|flatMap)\s*\(\s*(?:[\w$]+\.)*([A-Za-z_]\w*)\s*\)/g)].map((m) => ({ at: m.index + m[0].length - 1, name: m[1] }));
+  return [...calls, ...handed].map((c) => ({ line: code.slice(0, c.at).split('\n').length, name: c.name })).filter((c) => added.has(c.line));
+}
+/** Tells for the name of a function where it asks a database, itself or through others, as "path:line", or null. When several share the name, all of them have to. */
+export function asking(map) {
+  const known = new Map();
+  const textOf = (d) => { try { return fs.readFileSync(path.join(map.root, d.file), 'utf8'); } catch { return ''; } };
+  const where = (name, lang, left) => {
+    // What is out of reach from deep inside may be within reach from a loop, so the depth belongs to the answer.
+    const key = `${lang} ${name} ${left}`;
+    if (known.has(key)) return known.get(key);
+    const all = declarations(map, name).filter((d) => language(d.file) === lang && !isTestFile(d.file));
+    if (!all.length || all.length > 5 || all.some((d) => /class|interface|type|struct|enum|trait|module/.test(d.kind))) return null;
+    const asks = all.every((d) => {
+      const text = textOf(d);
+      const all = text.split('\n');
+      // An arrow function without braces ends at the first empty line.
+      const gap = /=>[^{]*$/.test(all[d.line - 1] || '') ? all.findIndex((l, i) => i >= d.line && !l.trim()) : -1;
+      const last = gap > 0 ? Math.min(gap, d.end) : d.end;
+      const lines = new Set(Array.from({ length: last - d.line + 1 }, (_, i) => d.line + i));
+      if (usesData(d.file, text, lines).reads) return true;
+      return left > 0 && called(d.file, text, lines).some((n) => n !== name && where(n, lang, left - 1));
+    });
+    known.set(key, asks ? `${all[0].file}:${all[0].line}` : null);
+    return known.get(key);
+  };
+  return (name, file) => where(name, language(file), DEEP);
+}
+/** The functions that some lines call. */
+const called = (file, text, lines) => [...new Set(read(language(file), text).code.split('\n').filter((_, i) => lines.has(i + 1)).flatMap((l) => (l.length > 1000 ? [] : [...l.matchAll(/(\.|->|::)?\b([A-Za-z_]\w*)\s*\(/g)])).filter((m) => !m[1] || parts(m[2]).length > 1).map((m) => m[2]))];
+
 /** Finds repeated work on the lines in `added`: [{line, text, query}], where `query` marks one that goes to a database. Only code for the product counts, not tests or tools. */
 export function repeated(file, text, added) {
   const lang = language(file);
   if (!OPS[lang] || isTestFile(file) || NEVER.test(file)) return [];
-  const code = read(lang, text).code.replace(/[^\n]{1000,}/g, (long) => ' '.repeat(long.length));
-  const around = loops(lang, code).slice(0, MOST);
+  const { code, around } = inLoops(lang, text);
   const found = new Map();
   for (const [re, what] of OPS[lang]) {
     for (const m of code.matchAll(re)) {
       const name = m.slice(1).find(Boolean) || '';
       const inside = around.filter(([from, to]) => m.index >= from && m.index < to);
       if ((!inside.length && what !== COPY) || NOT_MANY.test(name)) continue;
-      const heads = inside.map(([from]) => code.slice(Math.max(0, code.lastIndexOf('\n', from - 2) + 1), from));
-      if ((what === QUERY || what === WAIT) && inside.every(([, , names], i) => names.some((n) => BATCH.test(n)) || FEW.test(heads[i]))) continue;
+      if ((what === QUERY || what === WAIT) && isShort(code, inside)) continue;
       const root = name.replace(/^this\./, '').split(/[.?!]/)[0];
       // What belongs to the item itself is small, and so is what the loop made a moment ago.
       const from = Math.max(0, ...inside.map((l) => l[0]));

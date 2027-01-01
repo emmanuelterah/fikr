@@ -5,6 +5,7 @@ import path from 'node:path';
 import { project } from './project.mjs';
 import { repeated, usesData } from '../scripts/cost.mjs';
 import { judge } from '../scripts/standards.mjs';
+import { worthReading } from '../scripts/failures.mjs';
 import { tangled } from '../scripts/readable.mjs';
 
 const every = (text) => new Set(text.split('\n').map((_, i) => i + 1));
@@ -75,16 +76,41 @@ test('check refuses a query in a loop, and a reason for a true exception reaches
   assert.match(p.ok('finish'), /## Exceptions to the code standards\n- src\/orders\.js:5: at most three lists, set by the owner/);
 });
 
-test('a query that hides in a helper is caught by the proof that the review must show', () => {
+test('check refuses a query that a loop reaches through other functions, and says where it is', () => {
   const p = project();
   p.begin(1, 'Risk: high, a database');
-  p.write('src/users.js', '/** Finds one user. */\nexport const userOf = (db, id) => db.users.findOne(id);\n');
-  p.write('src/orders.js', `${DOC}export async function orders(db, list) {\n  for (const o of list) {\n    o.user = await userOf(db, o.userId);\n  }\n  return list;\n}\n`);
-  assert.match(p.ok('check'), /C1 {2}work that grows faster than the data: src\/orders\.js:4 something waited for for every item of a loop|C1 {2}work that grows/);
+  const loop = (line, head = 'for (const o of list) {') => `${DOC}export async function orders(db, list) {\n  ${head}\n    ${line}\n  }\n  return list;\n}\n`;
+  p.write('src/users.js', '/** Finds one user. */\nexport const userOf = (db, id) =>\n  db.users.findOne(id);\n\n/** Finds the name of a user. */\nexport async function nameOf(db, id) {\n  return (await userOf(db, id)).name;\n}\n\n/** Makes a name short. */\nexport const shorten = (name) => name.slice(0, 9);\n\n/** Keeps users. */\nexport class Users {\n  /** Finds one. */\n  get(id) {\n    return this.db.query(id);\n  }\n\n  /** Finds one by its mail. */\n  async userByMail(mail) {\n    return this.db.query(mail);\n  }\n}\n');
+  for (const [code, name] of [[loop('o.user = await userOf(db, o.userId);'), 'userOf'], [loop('o.name = await nameOf(db, o.userId);'), 'nameOf'], [loop('o.user = await users.userByMail(o.mail);'), 'userByMail'],
+    [`${DOC}export const all = (db, ids) => Promise.all(ids.map((id) => userOf(db, id)));\n`, 'userOf'], [`${DOC}export const all = (ids) => Promise.all(ids.map(nameOf));\n`, 'nameOf']]) {
+    p.write('src/orders.js', code); p.ok('resume', '--session', 's1');
+    assert.match(p.fikr('check').out, new RegExp(`runs a query again for every item of a loop \\(N\\+1\\), through ${name} \\(src/users\\.js:\\d+\\)`));
+  }
+  p.ok('resume', '--session', 's1');
+  // No query in it, a name that says too little, whole batches, and a reason.
+  for (const code of [loop('o.name = shorten(o.name);'), loop('o.user = cache.get(o.userId);'), loop('o.users = await userOf(db, chunk);', 'for (const chunk of chunks(list, 500)) {'), loop('o.user = await userOf(db, o.userId); // standards-ok: the plan allows three orders at most')]) { p.write('src/orders.js', code); p.ok('check'); }
+});
+
+test('a failed check shows what failed first, also when much that passes comes after it', () => {
+  const passing = Array.from({ length: 80 }, (_, i) => `ok ${i + 2} - fine`);
+  const shown = worthReading(['ok 1 - a', 'not ok 2 - the total is right', '  error: 3 !== 4', ...passing, '# fail 1'].join('\n'));
+  assert.match(shown, /^not ok 2 - the total is right\n {2}error: 3 !== 4\n/);
+  assert.match(shown, /# fail 1$/);
+  assert.ok(shown.split('\n').length < 40);
+  for (const line of ['\u2716 adds (1ms)', '--- FAIL: TestAdds (0.00s)', 'FAILED tests/test_a.py::test_a', 'E       assert 1 == 2', 'TypeError: x is not a function', "thread 'main' panicked at src/a.rs:1", '  1) adds', 'error[E0308]: mismatched types', 'src/a.ts:3:5 - error TS2322: wrong']) assert.ok(worthReading([line, ...passing].join('\n')).startsWith(line.replace(/^ +/, (s) => s)), line);
+  const plain = [...passing, 'Segmentation fault'].join('\n');
+  assert.equal(worthReading(plain), plain.split('\n').slice(-40).join('\n'));
+});
+
+test('a query that hides in a field of the ORM is caught by the proof that the review must show', () => {
+  const p = project();
+  p.begin(1, 'Risk: high, a database');
+  p.write('src/orders.js', `${DOC}export async function orders(db) {\n  const list = await db.orders.findMany({ open: true });\n  for (const o of list) {\n    o.name = (await o.user).name;\n  }\n  return list;\n}\n`);
+  p.ok('check');
   p.ok('commit', '--message', 'x', '--task', 'T1');
   assert.match(p.ok('status'), /the review must also show:\n {2}## Queries: the test file that counts the queries with few records and again with many/);
   p.byHand = true;
-  const review = (queries) => p.write(path.join(p.run, 'review.md'), `# Review ${Math.random()}\nT1: its test fails without the change\nC1: the list holds one page of twenty orders\n\n## Not verified\nHow it looks on a phone.\n${queries === null ? '' : `\n## Queries\n${queries}\n`}`);
+  const review = (queries) => p.write(path.join(p.run, 'review.md'), `# Review ${Math.random()}\nT1: its test fails without the change\n\n## Not verified\nHow it looks on a phone.\n${queries === null ? '' : `\n## Queries\n${queries}\n`}`);
   for (const bad of [null, '', 'Looks fine to me, there is no problem here.', 'src/nowhere.test.js: 2 queries for 2 orders, 2 for 200', 'None needed', 'None needed: ok']) { review(bad); p.no(/"## Queries": the test file that counts/, 'review', 'pass', 'x'); }
   p.write('src/orders.test.js', 'test\n'); p.ok('check'); p.ok('commit', '--message', 'test: count the queries');
   review('src/orders.test.js: 2 queries for 2 orders, and 2 for 200');

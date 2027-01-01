@@ -225,7 +225,9 @@ test('failures made for the occasion do not count as old ones', () => {
   p.ok('approve', '--session', 's1');
   p.write('tests/new.test.cjs', suite(['logs in', false])); // this run breaks a test, and then asks for a new plan
   p.ok('reopen', 'it does not work out');
-  assert.doesNotMatch(p.ok('baseline'), /logs in/); // before the run means before the run
+  const old = p.ok('baseline').split(/before any change, in \d+ place\(s\):\n/)[1]; // before the run means before the run
+  assert.match(old, /^ +tests\/old\.test\.cjs > adds tax\n/);
+  assert.doesNotMatch(old, /logs in/);
   p.ok('submit');
   p.ok('approve', '--session', 's1');
   assert.match(p.fikr('check').out, /These did not fail before the run:\n +tests\/new\.test\.cjs > logs in/);
